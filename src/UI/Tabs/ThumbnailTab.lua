@@ -1,0 +1,145 @@
+--[[
+	Thumbnail tab: one camera preset applied to every recolor, or copy an official-tool
+	thumbnail from one item to all.
+]]
+
+local Selection = game:GetService("Selection")
+
+local Root = script.Parent.Parent.Parent
+local ThumbnailMath = require(Root.Core.ThumbnailMath)
+local Util = require(Root.Studio.Util)
+local Store = require(Root.Studio.Store)
+local Thumbnail = require(Root.Studio.Thumbnail)
+local C = require(script.Parent.Parent.Components)
+
+local ThumbnailTab = {}
+
+local function styleAccessories(style: string): { Accessory }
+	local out = {}
+	for _, e in Store.listItems() do
+		if e.style == style and e.accessory then
+			table.insert(out, e.accessory)
+		end
+	end
+	return out
+end
+
+function ThumbnailTab.build(app, page)
+	local s = app.settings
+	local tab = {}
+
+	local presetSec = C.section(page, "Camera preset", "The camera orbits each item as if worn. Same preset = identical framing for every recolor.")
+	local boxes = {}
+	local function fillBoxes()
+		for key, box in boxes do
+			box.Text = tostring(s.thumbnail[key])
+		end
+	end
+	local options = {}
+	for _, p in ThumbnailMath.BuiltIn do
+		table.insert(options, { value = p.name, label = p.name })
+	end
+	table.insert(options, { value = "Custom", label = "Custom" })
+	local dropdown
+	C.field(presetSec, "Preset", function(h)
+		dropdown = C.dropdown(h, options, s.thumbnail.name or "Custom", function(v)
+			local p = ThumbnailMath.getBuiltIn(v)
+			if p then
+				s.thumbnail = table.clone(p)
+				fillBoxes()
+				app:changed()
+			end
+		end)
+		return dropdown
+	end)
+	for _, f in { { "yaw", "Yaw (°)" }, { "pitch", "Pitch (°)" }, { "zoom", "Zoom (x)" }, { "fov", "Framing FOV (°)" } } do
+		C.field(presetSec, f[2], function(h)
+			local box = C.textbox(h, {
+				text = tostring(s.thumbnail[f[1]]),
+				width = 90,
+				onCommit = function(t)
+					local n = tonumber(t)
+					if n then
+						s.thumbnail[f[1]] = n
+						s.thumbnail.name = "Custom"
+						s.thumbnail = ThumbnailMath.normalize(s.thumbnail)
+						dropdown:set("Custom")
+						fillBoxes()
+						app:changed()
+					end
+				end,
+			})
+			boxes[f[1]] = box
+			return box
+		end)
+	end
+	C.label(presetSec, "Zoom > 1 moves the camera back. Yaw 0 = straight front, 30 = front 3/4.", { dim = true, small = true })
+
+	local applySec = C.section(page, "Apply")
+	C.button(applySec, "Apply preset to all items in this style", function()
+		local list = styleAccessories(s.style)
+		local master = app:master()
+		if master then
+			table.insert(list, master)
+		end
+		Util.record("Apply thumbnail preset", function()
+			for _, acc in list do
+				Thumbnail.apply(acc, s.attachment, s.thumbnail)
+			end
+		end)
+		app:status(`Thumbnail camera set on {#list} accessor{if #list == 1 then "y" else "ies"}`, "pass")
+	end, { primary = true })
+	local row = C.grid(applySec, 2)
+	C.button(row, "Look through selected", function()
+		local acc = Store.accessoryFrom(Selection:Get()[1])
+		if not acc then
+			app:status("Select an accessory.", "warn")
+			return
+		end
+		if not Thumbnail.previewInViewport(acc, s.thumbnail) then
+			app:status("That accessory has no ThumbnailConfiguration yet.", "warn")
+		end
+	end)
+	C.button(row, "Restore camera", function()
+		Thumbnail.restoreViewport()
+	end)
+
+	local officialSec = C.section(
+		page,
+		"Using Roblox's UGC Custom Thumbnail Tool",
+		"Most reliable: frame ONE recolor with the official tool (Toolbox asset 11628621048 - Plugins tab > UGC Thumbnail Tool > Accept), select that accessory, then copy it to the rest."
+	)
+	C.button(officialSec, "Copy selected item's thumbnail to all in style", function()
+		local ref = Store.accessoryFrom(Selection:Get()[1])
+		if not ref then
+			app:status("Select the accessory you framed with the official tool.", "warn")
+			return
+		end
+		local result = table.pack(Util.record("Copy thumbnail", function()
+			return Thumbnail.copyFrom(ref, styleAccessories(s.style))
+		end))
+		local count, errors = result[1], result[2]
+		if count == false then
+			app:status("Copy failed - see Output.", "fail")
+			return
+		end
+		if errors and #errors > 0 then
+			app:status(errors[1], "warn")
+		else
+			app:status(`Copied thumbnail to {count} item(s)`, "pass")
+		end
+	end)
+	C.label(
+		officialSec,
+		"Check one result via Save to Roblox's Asset Configuration preview before uploading the batch - a thumbnail can't be changed after upload.",
+		{ dim = true, small = true }
+	)
+
+	function tab.refresh()
+		fillBoxes()
+		dropdown:set(s.thumbnail.name or "Custom")
+	end
+	return tab
+end
+
+return ThumbnailTab

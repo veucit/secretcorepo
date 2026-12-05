@@ -1,0 +1,217 @@
+--[[
+	App: the dock widget, tab bar, status bar and shared state.
+
+	State:
+	  app.settings     working preset (Core/Presets shape), autosaved to plugin settings
+	  app.presets      PresetStore (saved presets + limits)
+	  app.validation   [wrapperFolder] = { results, status } from the last validation run
+]]
+
+local Root = script.Parent.Parent
+local Constants = require(Root.Core.Constants)
+local PresetStore = require(Root.Studio.PresetStore)
+local Store = require(Root.Studio.Store)
+local Theme = require(script.Parent.Theme)
+local C = require(script.Parent.Components)
+
+local TAB_MODULES = {
+	{ id = "Setup", label = "Setup & Fit", module = script.Parent.Tabs.SetupTab },
+	{ id = "Recolors", label = "Recolors", module = script.Parent.Tabs.RecolorTab },
+	{ id = "Thumbnail", label = "Thumbnail", module = script.Parent.Tabs.ThumbnailTab },
+	{ id = "Upload", label = "Validate & Upload", module = script.Parent.Tabs.UploadTab },
+	{ id = "Presets", label = "Presets", module = script.Parent.Tabs.PresetsTab },
+}
+
+local App = {}
+App.__index = App
+
+function App.new(plugin: Plugin, widget: DockWidgetPluginGui)
+	local self = setmetatable({}, App)
+	self.plugin = plugin
+	self.widget = widget
+	self.presets = PresetStore.new(plugin)
+	self.settings = self.presets:loadWorking()
+	self.validation = setmetatable({}, { __mode = "k" })
+	self.tabs = {}
+	self.saveQueued = false
+	Theme.start()
+	self:build()
+	return self
+end
+
+function App:build()
+	local root = C.new("Frame", {
+		Name = "SecretCoUGC",
+		Size = UDim2.fromScale(1, 1),
+		BorderSizePixel = 0,
+		Parent = self.widget,
+	})
+	Theme.bind(root, { BackgroundColor3 = "MainBackground" })
+	self.root = root
+	C.setOverlayRoot(root)
+
+	-- Tab bar (wraps onto two rows when the widget is narrow)
+	local bar = C.new("Frame", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BorderSizePixel = 0,
+		Parent = root,
+	}, {
+		C.new("UIGridLayout", {
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			CellSize = UDim2.new(0.2, -2, 0, 30),
+			CellPadding = UDim2.fromOffset(2, 0),
+		}),
+	})
+	Theme.bind(bar, { BackgroundColor3 = "Titlebar" })
+	self.tabBar = bar
+
+	local content = C.new("Frame", {
+		Position = UDim2.fromOffset(0, 32),
+		Size = UDim2.new(1, 0, 1, -32 - 26),
+		BackgroundTransparency = 1,
+		Parent = root,
+	})
+	self.content = content
+
+	local statusBar = C.new("Frame", {
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.fromScale(0, 1),
+		Size = UDim2.new(1, 0, 0, 26),
+		BorderSizePixel = 0,
+		Parent = root,
+	})
+	Theme.bind(statusBar, { BackgroundColor3 = "Titlebar" })
+	self.statusLabel = C.new("TextLabel", {
+		Position = UDim2.fromOffset(8, 0),
+		Size = UDim2.new(1, -16, 1, 0),
+		BackgroundTransparency = 1,
+		FontFace = Theme.Font,
+		TextSize = Theme.SmallText,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Text = Constants.PLUGIN_NAME .. " v" .. Constants.VERSION .. " - select a MeshPart to start",
+		Parent = statusBar,
+	})
+	Theme.bind(self.statusLabel, { TextColor3 = "DimmedText" })
+
+	-- Close dropdowns when clicking elsewhere
+	root.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			task.defer(function()
+				for _, child in root:GetChildren() do
+					if child.Name == "DropdownList" then
+						local pos = input.Position
+						local p, s = child.AbsolutePosition, child.AbsoluteSize
+						if pos.X < p.X or pos.X > p.X + s.X or pos.Y < p.Y or pos.Y > p.Y + s.Y then
+							child:Destroy()
+						end
+					end
+				end
+			end)
+		end
+	end)
+
+	self:buildTabs()
+	self:selectTab(self.currentTab or "Setup")
+end
+
+function App:buildTabs()
+	C.clear(self.tabBar)
+	for _, page in self.content:GetChildren() do
+		page:Destroy()
+	end
+	self.tabs = {}
+	for _, t in TAB_MODULES do
+		local button = C.new("TextButton", {
+			Text = t.label,
+			FontFace = Theme.FontMedium,
+			TextSize = Theme.SmallText,
+			TextWrapped = true,
+			AutoButtonColor = false,
+			BorderSizePixel = 0,
+			Parent = self.tabBar,
+		})
+		button.Activated:Connect(function()
+			self:selectTab(t.id)
+		end)
+		local page = C.page(self.content)
+		local ok, tab = pcall(function()
+			return require(t.module).build(self, page)
+		end)
+		if not ok then
+			C.label(page, "This tab failed to load:\n" .. tostring(tab), { color = "Fail" })
+			tab = {}
+		end
+		self.tabs[t.id] = { button = button, page = page, tab = tab }
+	end
+end
+
+function App:selectTab(id: string)
+	self.currentTab = id
+	for tid, t in self.tabs do
+		local active = tid == id
+		t.page.Visible = active
+		Theme.bind(t.button, {
+			BackgroundColor3 = if active then "MainBackground" else "Titlebar",
+			TextColor3 = if active then "MainText" else "DimmedText",
+		})
+		if active and t.tab.refresh then
+			task.spawn(t.tab.refresh)
+		end
+	end
+end
+
+-- Rebuild every tab from app.settings (after loading a preset).
+function App:reload()
+	local current = self.currentTab
+	self:buildTabs()
+	self:selectTab(current or "Setup")
+end
+
+function App:status(message: string, kind: string?)
+	local key = if kind == "pass" then "Pass" elseif kind == "warn" then "Warn" elseif kind == "fail" then "Fail" else "DimmedText"
+	Theme.bind(self.statusLabel, { TextColor3 = key })
+	self.statusLabel.Text = message
+	if kind == "fail" then
+		warn("[Secret Co UGC] " .. message)
+	end
+end
+
+-- Mark settings dirty; saved to plugin settings shortly after.
+function App:changed()
+	if self.saveQueued then
+		return
+	end
+	self.saveQueued = true
+	task.delay(1, function()
+		self.saveQueued = false
+		self.presets:saveWorking(self.settings)
+	end)
+end
+
+function App:limits()
+	return self.presets.limits
+end
+
+function App:fitSettings()
+	return {
+		typeKey = self.settings.typeKey,
+		attachment = self.settings.attachment,
+		bodyScale = self.settings.bodyScale,
+	}
+end
+
+function App:master(): Accessory?
+	return Store.getMaster(self.settings.style)
+end
+
+function App:destroy()
+	self.presets:saveWorking(self.settings)
+	Theme.stop()
+	if self.root then
+		self.root:Destroy()
+	end
+end
+
+return App

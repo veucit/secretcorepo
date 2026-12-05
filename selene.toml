@@ -1,0 +1,5 @@
+std = "roblox_lite"
+
+[lints]
+# Core modules use a script/require shim so they also load under Lune.
+shadowing = "allow"

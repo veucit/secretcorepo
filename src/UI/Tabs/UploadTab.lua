@@ -1,0 +1,346 @@
+--[[
+	Validate & Upload tab: pre-checks per item, the upload queue with "Select next", the
+	Uploaded flag, and the Creator Hub export.
+]]
+
+local Selection = game:GetService("Selection")
+local ServerStorage = game:GetService("ServerStorage")
+
+local Root = script.Parent.Parent.Parent
+local Constants = require(Root.Core.Constants)
+local Validation = require(Root.Core.Validation)
+local Checklist = require(Root.Core.Checklist)
+local Util = require(Root.Studio.Util)
+local Store = require(Root.Studio.Store)
+local Fitter = require(Root.Studio.Fitter)
+local Inspector = require(Root.Studio.Inspector)
+local Theme = require(script.Parent.Parent.Theme)
+local C = require(script.Parent.Parent.Components)
+
+local UploadTab = {}
+
+-- Work out type/attachment/scale from the accessory itself, so items of other styles validate correctly.
+function UploadTab.deriveSettings(acc: Accessory, fallback)
+	local typeKey = fallback.typeKey
+	local okType, accType = pcall(function()
+		return acc.AccessoryType.Name
+	end)
+	if okType then
+		for _, info in Constants.AccessoryTypes do
+			if info.accessoryType == accType then
+				typeKey = info.key
+			end
+		end
+	end
+	local info = Constants.getAccessoryType(typeKey)
+	local attachment = info and info.attachments[1] or fallback.attachment
+	local att = Fitter.getHandleAttachment(acc, nil)
+	if att and info and table.find(info.attachments, att.Name) then
+		attachment = att.Name
+	end
+	local bodyScale = "Classic"
+	local handle = Util.findHandle(acc)
+	local sv = handle and handle:FindFirstChild("AvatarPartScaleType")
+	if sv and sv:IsA("StringValue") and table.find(Constants.BodyScales, sv.Value) then
+		bodyScale = sv.Value
+	end
+	return { typeKey = typeKey, attachment = attachment, bodyScale = bodyScale }
+end
+
+local OFFICIAL_STEPS = table.concat({
+	"Official check before paying the fee:",
+	"1. Select the item (Select next ready).",
+	"2. Run Studio's UGC validation from the Avatar tab, or right-click the Accessory > Save to Roblox.",
+	"3. In the dialog choose Avatar Item and the asset type (e.g. Hair). Studio validates on selection;",
+	"   hover any error to see details. Fix, re-run Validate here, then confirm the upload fee.",
+	"4. Click 'Mark uploaded' and 'Select next ready'.",
+}, "\n")
+
+function UploadTab.build(app, page)
+	local s = app.settings
+	local tab = {}
+	local showUploaded = true
+	local rows = {}
+	local selectedWrapper: Instance? = nil
+
+	local queueSec = C.section(page, "Upload queue")
+	local countsLabel = C.label(queueSec, "", { small = true })
+	local actions = C.grid(queueSec, 3)
+	local listFrame
+
+	local function itemStatus(e)
+		local v = app.validation[e.wrapper]
+		return Checklist.computeStatus(Store.getMeta(e.wrapper, "Uploaded") == true, v and v.status)
+	end
+
+	local function currentItems()
+		local items = Store.listItems()
+		local out = {}
+		for _, e in items do
+			if e.accessory then
+				e.status = itemStatus(e)
+				table.insert(out, e)
+			end
+		end
+		return out
+	end
+
+	-- Details -----------------------------------------------------------------------------------
+	local detailSec = C.section(page, "Details")
+	local detailTitle = C.label(detailSec, "Click an item to see its checks.", { dim = true, small = true })
+	local detailList = C.new("Frame", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Parent = detailSec,
+	}, { C.new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }) })
+
+	local function showDetails(e)
+		C.clear(detailList)
+		selectedWrapper = e.wrapper
+		detailTitle.Text = (e.accessory and e.accessory.Name or e.wrapper.Name)
+			.. "  •  " .. e.color .. "  •  " .. tostring(Store.getMeta(e.wrapper, "Price") or s.price) .. " Robux"
+		Theme.bind(detailTitle, { TextColor3 = "MainText" })
+		local v = app.validation[e.wrapper]
+		if not v then
+			C.label(detailList, "Not validated yet - click Validate all.", { dim = true, small = true })
+		else
+			local icons = { pass = "✓", warn = "!", fail = "✗" }
+			for _, r in v.results do
+				C.label(detailList, `{icons[r.status]}  {r.label}: {r.detail}`, { small = true, color = C.statusKey(r.status) })
+			end
+		end
+		local desc = Store.getMeta(e.wrapper, "Description")
+		if type(desc) == "string" and desc ~= "" then
+			C.label(detailList, "Description:\n" .. desc, { small = true, dim = true })
+		end
+	end
+
+	local function validateOne(e)
+		local acc = e.accessory
+		if not acc then
+			return
+		end
+		local fs = UploadTab.deriveSettings(acc, app:fitSettings())
+		local desc = Store.getMeta(e.wrapper, "Description")
+		local facts = Inspector.facts(acc, fs, { description = if type(desc) == "string" then desc else nil })
+		local results = Validation.run(facts, app:limits())
+		local status = Validation.summarize(results)
+		app.validation[e.wrapper] = { results = results, status = status }
+	end
+
+	-- Rows ---------------------------------------------------------------------------------------
+	local function buildRow(e, index)
+		local row = C.new("Frame", {
+			Size = UDim2.new(1, 0, 0, 30),
+			BorderSizePixel = 0,
+			Parent = listFrame,
+		}, {
+			C.new("UICorner", { CornerRadius = UDim.new(0, 4) }),
+			C.new("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }),
+			C.new("UIListLayout", {
+				SortOrder = Enum.SortOrder.LayoutOrder,
+				FillDirection = Enum.FillDirection.Horizontal,
+				Padding = UDim.new(0, 6),
+				VerticalAlignment = Enum.VerticalAlignment.Center,
+			}),
+		})
+		Theme.bind(row, { BackgroundColor3 = if e.wrapper == selectedWrapper then "Item:Selected" else "MainBackground" })
+		C.pill(row, e.status, e.status, 74)
+		local name = C.new("TextButton", {
+			Text = `{index}. {e.accessory.Name}`,
+			FontFace = Theme.Font,
+			TextSize = Theme.SmallText + 1,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, -(74 + 54 + 84 + 18 + 8), 0, 26),
+			Parent = row,
+		})
+		Theme.bind(name, { TextColor3 = "MainText" })
+		name.Activated:Connect(function()
+			Selection:Set({ e.accessory })
+			showDetails(e)
+			tab.refreshList()
+		end)
+		C.textbox(row, {
+			text = tostring(Store.getMeta(e.wrapper, "Price") or s.price),
+			width = 54,
+			onCommit = function(t)
+				local n = Checklist.parsePrice(t)
+				if n then
+					Util.record("Set price", function()
+						Store.setMeta(e.wrapper, "Price", n)
+					end)
+				else
+					app:status("Price must be a whole number of Robux.", "warn")
+				end
+			end,
+		}).Size = UDim2.fromOffset(54, 24)
+		local uploaded = Store.getMeta(e.wrapper, "Uploaded") == true
+		C.button(row, if uploaded then "Undo upload" else "Mark uploaded", function()
+			Util.record("Mark uploaded", function()
+				Store.setMeta(e.wrapper, "Uploaded", not uploaded)
+			end)
+			tab.refreshList()
+		end, { width = 84 }).TextSize = Theme.SmallText
+		rows[e.wrapper] = row
+	end
+
+	function tab.refreshList()
+		C.clear(listFrame)
+		table.clear(rows)
+		local items = currentItems()
+		local c = Checklist.counts(items)
+		countsLabel.Text = string.format(
+			"%d items • %d ready • %d need fixes • %d not checked • %d uploaded",
+			c.total,
+			c.Ready,
+			c["Needs fix"],
+			c["Not checked"],
+			c.Uploaded
+		)
+		local shown = 0
+		for i, e in items do
+			if showUploaded or e.status ~= "Uploaded" then
+				buildRow(e, i)
+				shown += 1
+			end
+		end
+		if shown == 0 then
+			C.label(listFrame, "No items yet. Generate recolors on the Recolors tab.", { dim = true, small = true })
+		end
+	end
+
+	C.button(actions, "Validate all", function()
+		local items = currentItems()
+		app:status("Validating " .. #items .. " item(s)…")
+		for i, e in items do
+			validateOne(e)
+			app:status(`Validating {i}/{#items}…`)
+		end
+		Inspector.clearCache()
+		tab.refreshList()
+		local c = Checklist.counts(currentItems())
+		app:status(`Validated: {c.Ready} ready, {c["Needs fix"]} need fixes`, if c["Needs fix"] > 0 then "warn" else "pass")
+	end, { primary = true })
+	C.button(actions, "Select next ready", function()
+		local items = currentItems()
+		local current = 0
+		local sel = Store.accessoryFrom(Selection:Get()[1])
+		for i, e in items do
+			if e.accessory == sel then
+				current = i
+			end
+		end
+		local nextIndex = Checklist.nextReady(items, current)
+		if not nextIndex then
+			local c = Checklist.counts(items)
+			app:status(
+				if c["Not checked"] > 0 then "Nothing Ready - click Validate all first." else "No Ready items left.",
+				"warn"
+			)
+			return
+		end
+		local e = items[nextIndex]
+		Selection:Set({ e.accessory })
+		showDetails(e)
+		tab.refreshList()
+		app:status(`Selected {e.accessory.Name} - right-click > Save to Roblox > Avatar Item`, "pass")
+	end)
+	C.button(actions, "Refresh", function()
+		tab.refreshList()
+	end)
+	C.checkbox(queueSec, "Show uploaded items", showUploaded, function(v)
+		showUploaded = v
+		tab.refreshList()
+	end)
+	C.button(queueSec, "Validate selection (any accessory)", function()
+		local acc = Store.accessoryFrom(Selection:Get()[1])
+		if not acc then
+			app:status("Select an Accessory.", "warn")
+			return
+		end
+		local fs = UploadTab.deriveSettings(acc, app:fitSettings())
+		local results = Validation.run(Inspector.facts(acc, fs, nil), app:limits())
+		print(Validation.toText(acc:GetFullName(), results))
+		local status, fails, warns = Validation.summarize(results)
+		app:status(`{acc.Name}: {fails} fail, {warns} warn (full list in Output)`, status)
+	end)
+
+	listFrame = C.new("Frame", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Parent = queueSec,
+	}, { C.new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 3) }) })
+
+	-- Move details under the queue
+	detailSec.LayoutOrder = queueSec.LayoutOrder + 1
+
+	local officialSec = C.section(page, "Roblox's official validation")
+	officialSec.LayoutOrder = detailSec.LayoutOrder + 1
+	C.label(officialSec, OFFICIAL_STEPS, { small = true })
+	C.label(
+		officialSec,
+		"This plugin's checks are pre-checks. Roblox's validation is the authority; when they disagree, trust Roblox and tell us which rule.",
+		{ dim = true, small = true }
+	)
+
+	-- Export -------------------------------------------------------------------------------------
+	local exportSec = C.section(page, "Export for Creator Hub")
+	exportSec.LayoutOrder = officialSec.LayoutOrder + 1
+	local format = "text"
+	local includeUploaded = true
+	C.field(exportSec, "Format", function(h)
+		return C.segmented(h, { { value = "text", label = "Text blocks" }, { value = "tsv", label = "Spreadsheet (TSV)" } }, format, function(v)
+			format = v
+		end)
+	end, 26)
+	C.checkbox(exportSec, "Include uploaded items", includeUploaded, function(v)
+		includeUploaded = v
+	end)
+	local output = C.textbox(exportSec, { multiline = true, mono = true, height = 180, placeholder = "Click Build export, then Ctrl+A, Ctrl+C" })
+	local function buildExport(): string
+		local list = {}
+		for _, e in currentItems() do
+			local desc = Store.getMeta(e.wrapper, "Description")
+			table.insert(list, {
+				name = e.accessory.Name,
+				description = if type(desc) == "string" then desc else "",
+				color = e.color,
+				style = e.style,
+				price = Store.getMeta(e.wrapper, "Price") or s.price,
+				status = e.status,
+			})
+		end
+		return Checklist.exportText(list, { format = format, includeUploaded = includeUploaded })
+	end
+	local exRow = C.grid(exportSec, 2)
+	C.button(exRow, "Build export", function()
+		output.Text = buildExport()
+		app:status("Export ready - click in the box, Ctrl+A, Ctrl+C", "pass")
+	end, { primary = true })
+	C.button(exRow, "Open as script", function()
+		local text = buildExport()
+		local eq = "="
+		while string.find(text, "]" .. eq .. "]", 1, true) do
+			eq ..= "="
+		end
+		local m = ServerStorage:FindFirstChild("SecretCoUGC_Export")
+		if not m then
+			m = Instance.new("ModuleScript")
+			m.Name = "SecretCoUGC_Export"
+			m.Parent = ServerStorage
+		end
+		;(m :: ModuleScript).Source = "--[" .. eq .. "[\n" .. text .. "\n]" .. eq .. "]\nreturn nil\n"
+		app.plugin:OpenScript(m)
+		app:status("Opened ServerStorage.SecretCoUGC_Export (safe to delete)", "pass")
+	end)
+
+	tab.refresh = tab.refreshList
+	tab.refreshList()
+	return tab
+end
+
+return UploadTab

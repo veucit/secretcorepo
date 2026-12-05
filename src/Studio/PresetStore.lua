@@ -1,0 +1,92 @@
+--[[
+	PresetStore: persists Core/Presets stores with plugin:GetSetting / plugin:SetSetting.
+	Settings are saved per Roblox user on this computer (not in the place file).
+]]
+
+local Core = script.Parent.Parent.Core
+local Constants = require(Core.Constants)
+local Presets = require(Core.Presets)
+
+local PresetStore = {}
+PresetStore.__index = PresetStore
+
+function PresetStore.new(plugin: Plugin)
+	local self = setmetatable({ plugin = plugin }, PresetStore)
+	local ok, raw = pcall(function()
+		return plugin:GetSetting(Constants.SETTINGS_KEY)
+	end)
+	self.store = Presets.normalizeStore(if ok then raw else nil)
+	local okL, limits = pcall(function()
+		return plugin:GetSetting(Constants.SETTINGS_KEY .. "_limits")
+	end)
+	self.limits = table.clone(Constants.Limits)
+	if okL and type(limits) == "table" then
+		for k, v in limits do
+			if type(v) == "number" and self.limits[k] ~= nil then
+				self.limits[k] = v
+			end
+		end
+	end
+	return self
+end
+
+function PresetStore:flush()
+	pcall(function()
+		self.plugin:SetSetting(Constants.SETTINGS_KEY, self.store)
+	end)
+end
+
+function PresetStore:names()
+	return Presets.names(self.store)
+end
+
+function PresetStore:get(name: string)
+	local p = self.store.presets[name]
+	return p and Presets.normalize(p)
+end
+
+function PresetStore:save(name: string, preset)
+	local clean = Presets.save(self.store, name, preset)
+	self:flush()
+	return clean
+end
+
+function PresetStore:remove(name: string)
+	local ok = Presets.remove(self.store, name)
+	self:flush()
+	return ok
+end
+
+function PresetStore:lastUsed()
+	return self.store.lastUsed
+end
+
+-- The working (unsaved) state survives Studio restarts too.
+function PresetStore:loadWorking()
+	local ok, raw = pcall(function()
+		return self.plugin:GetSetting(Constants.SETTINGS_KEY .. "_working")
+	end)
+	return Presets.normalize(if ok then raw else nil)
+end
+
+function PresetStore:saveWorking(preset)
+	pcall(function()
+		self.plugin:SetSetting(Constants.SETTINGS_KEY .. "_working", preset)
+	end)
+end
+
+function PresetStore:setLimit(key: string, value: number)
+	self.limits[key] = value
+	pcall(function()
+		self.plugin:SetSetting(Constants.SETTINGS_KEY .. "_limits", self.limits)
+	end)
+end
+
+function PresetStore:resetLimits()
+	self.limits = table.clone(Constants.Limits)
+	pcall(function()
+		self.plugin:SetSetting(Constants.SETTINGS_KEY .. "_limits", nil)
+	end)
+end
+
+return PresetStore

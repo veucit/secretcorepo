@@ -1,0 +1,25 @@
+---
+# Minimal Roblox std for Selene (the full one is generated from GitHub, unreachable in CI here).
+base: luau
+name: roblox_lite
+globals:
+  game: { any: true }
+  workspace: { any: true }
+  script: { any: true }
+  plugin: { any: true }
+  settings: { args: [] }
+  warn: { args: [{ type: "..." }] }
+  print: { args: [{ type: "..." }] }
+  tick: { args: [] }
+  task: { any: true }
+  Instance: { any: true }
+  Vector2: { any: true }
+  Vector3: { any: true }
+  CFrame: { any: true }
+  Color3: { any: true }
+  UDim: { any: true }
+  UDim2: { any: true }
+  Enum: { any: true }
+  Font: { any: true }
+  Content: { any: true }
+  DockWidgetPluginGuiInfo: { any: true }

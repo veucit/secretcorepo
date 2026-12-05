@@ -19,8 +19,15 @@ local Presets = {}
 Presets.SCHEMA_VERSION = 1
 
 Presets.DEFAULT_NAME_TEMPLATE = "{Style} Hair ({Color})"
+-- Several templates separated by a "---" line; recolors rotate through them (Core/Describer).
 Presets.DEFAULT_DESCRIPTION_TEMPLATE = "{Style} hair in {Color} by {Group}.\n\n"
 	.. "Part of the {Style} collection - {Count} colors available.\n\n"
+	.. "{Keywords}\n"
+	.. "---\n"
+	.. "{Color} {Style} hair from {Group}. One of {Count} shades - collect them all!\n\n"
+	.. "{Keywords}\n"
+	.. "---\n"
+	.. "Soft {Style} hairstyle in {Color}, made by {Group}.\n\n"
 	.. "{Keywords}"
 
 function Presets.defaults(): { [string]: any }
@@ -39,11 +46,33 @@ function Presets.defaults(): { [string]: any }
 		},
 		nameTemplate = Presets.DEFAULT_NAME_TEMPLATE,
 		descriptionTemplate = Presets.DEFAULT_DESCRIPTION_TEMPLATE,
-		keywords = "hair, cute, aesthetic",
+		keywords = "hair, cute, aesthetic, fluffy, messy, y2k, emo, kawaii, soft, trendy",
 		group = "Secret Co",
 		price = Constants.Limits.DefaultPrice,
 		thumbnail = table.clone(ThumbnailMath.BuiltIn[1]),
 		colorsText = "Black=rbxassetid://0\nBrown=rbxassetid://0",
+		-- automation
+		hairType = "None", -- Core/HairTypes key
+		keywordsPerItem = 4, -- rotating keywords per recolor ({Keywords})
+		recolorMode = "keepShading", -- keepShading | colorize | hueShift
+		recolorContrast = 1,
+		palette = "Basic", -- Basic | Pastel | Goth | Custom
+		customPalette = "",
+		baseTexture = "",
+		simWarn = 12, -- similarity guard (CIEDE2000)
+		simBlock = 6,
+		creatorType = "User", -- who owns generated Image assets: User | Group
+		groupId = 0,
+		showcaseTitle = "",
+		pricing = {
+			floor = 65,
+			advance = 1000,
+			uploadFee = 80,
+			countAdvance = true,
+			curve = "1x:30%, 6x:70%",
+		},
+		marketEnabled = false, -- optional HTTP market data (off by default)
+		dynamicHeadId = 0, -- head asset for the multi-avatar check (0 = skip)
 	}
 end
 
@@ -95,6 +124,37 @@ function Presets.normalize(raw: any): { [string]: any }
 	}
 	out.price = if type(r.price) == "number" and r.price >= 0 then math.floor(r.price) else d.price
 	out.thumbnail = ThumbnailMath.normalize(r.thumbnail or d.thumbnail)
+
+	local function numIn(v: any, default: number, lo: number, hi: number): number
+		if type(v) ~= "number" or v ~= v then
+			return default
+		end
+		return math.clamp(v, lo, hi)
+	end
+	for _, key in { "customPalette", "baseTexture", "showcaseTitle" } do
+		if type(r[key]) == "string" then
+			out[key] = r[key]
+		end
+	end
+	out.hairType = if type(r.hairType) == "string" then r.hairType else d.hairType
+	out.keywordsPerItem = math.floor(numIn(r.keywordsPerItem, d.keywordsPerItem, 0, 30))
+	out.recolorMode = oneOf(r.recolorMode, { "keepShading", "colorize", "hueShift" }, d.recolorMode)
+	out.recolorContrast = numIn(r.recolorContrast, 1, 0, 3)
+	out.palette = oneOf(r.palette, { "Basic", "Pastel", "Goth", "Custom" }, d.palette)
+	out.simWarn = numIn(r.simWarn, d.simWarn, 0, 100)
+	out.simBlock = numIn(r.simBlock, d.simBlock, 0, 100)
+	out.creatorType = oneOf(r.creatorType, { "User", "Group" }, d.creatorType)
+	out.groupId = math.floor(numIn(r.groupId, 0, 0, 1e15))
+	out.marketEnabled = r.marketEnabled == true
+	out.dynamicHeadId = math.floor(numIn(r.dynamicHeadId, 0, 0, 1e15))
+	local pr = if type(r.pricing) == "table" then r.pricing else {}
+	out.pricing = {
+		floor = numIn(pr.floor, d.pricing.floor, 0, 1e7),
+		advance = numIn(pr.advance, d.pricing.advance, 0, 1e7),
+		uploadFee = numIn(pr.uploadFee, d.pricing.uploadFee, 0, 1e7),
+		countAdvance = pr.countAdvance ~= false,
+		curve = if type(pr.curve) == "string" then pr.curve else d.pricing.curve,
+	}
 	out.version = Presets.SCHEMA_VERSION
 	return out
 end

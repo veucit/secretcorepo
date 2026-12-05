@@ -64,6 +64,27 @@ if widget.Enabled then
 	button:SetActive(true)
 end
 
+-- Bindable hotkey (File > Advanced > Customize Shortcuts > "Prep next UGC item"). No default key,
+-- so it never clashes with Studio's own shortcuts.
+local okAction, prepAction = pcall(function()
+	return plugin:CreatePluginAction(
+		"SecretCoUGCPrepNext",
+		"Prep next UGC item",
+		"Secret Co UGC Setup: validate, select the next Ready item and put its title up for copying",
+		"",
+		true
+	)
+end)
+if okAction and prepAction then
+	prepAction.Triggered:Connect(function()
+		widget.Enabled = true
+		ensureApp()
+		if app then
+			app:prepNext()
+		end
+	end)
+end
+
 plugin.Unloading:Connect(function()
 	if app then
 		app:destroy()

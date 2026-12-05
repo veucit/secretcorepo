@@ -174,4 +174,45 @@ function Store.accessoryFrom(inst: Instance?): (Accessory?, Folder?)
 	return cur :: Accessory, wrapper
 end
 
+--[[
+	Reset helpers. They only ever remove things this plugin generated (style folders under
+	"SecretCo UGC", preview/check rigs). Your imported meshes are never inside these folders,
+	because masters are built from copies. Wrap calls in Util.record so Ctrl+Z restores.
+]]
+function Store.removeStyle(style: string): boolean
+	local folder = Store.getStyleFolder(style, false)
+	if folder then
+		folder:Destroy()
+		return true
+	end
+	return false
+end
+
+function Store.batches(): { string }
+	local out, seen = {}, {}
+	local root = Store.getRoot(false)
+	for _, f in (root and root:GetChildren() or {}) do
+		local b = f:GetAttribute(P .. "Batch")
+		if type(b) == "string" and not seen[b] then
+			seen[b] = true
+			table.insert(out, b)
+		end
+	end
+	table.sort(out)
+	return out
+end
+
+-- Remove every style folder created by bulk batch `batchId`. Returns style names removed.
+function Store.removeBatch(batchId: string): { string }
+	local removed = {}
+	local root = Store.getRoot(false)
+	for _, f in (root and root:GetChildren() or {}) do
+		if f:GetAttribute(P .. "Batch") == batchId then
+			table.insert(removed, f.Name)
+			f:Destroy()
+		end
+	end
+	return removed
+end
+
 return Store

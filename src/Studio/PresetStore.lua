@@ -89,4 +89,29 @@ function PresetStore:resetLimits()
 	end)
 end
 
+-- Remembered manual tweaks per hair type (Core/HairTypes Tweak), shared across styles.
+function PresetStore:getTweak(hairType: string)
+	local ok, all = pcall(function()
+		return self.plugin:GetSetting(Constants.SETTINGS_KEY .. "_tweaks")
+	end)
+	if ok and type(all) == "table" and type(all[hairType]) == "table" then
+		local t = all[hairType]
+		if type(t.scale) == "number" and type(t.offset) == "table" then
+			return t
+		end
+	end
+	return nil
+end
+
+function PresetStore:setTweak(hairType: string, tweak)
+	pcall(function()
+		local all = self.plugin:GetSetting(Constants.SETTINGS_KEY .. "_tweaks")
+		if type(all) ~= "table" then
+			all = {}
+		end
+		all[hairType] = tweak
+		self.plugin:SetSetting(Constants.SETTINGS_KEY .. "_tweaks", all)
+	end)
+end
+
 return PresetStore

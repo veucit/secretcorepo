@@ -13,6 +13,9 @@ local Store = require(Root.Studio.Store)
 local Fitter = require(Root.Studio.Fitter)
 local Preview = require(Root.Studio.Preview)
 local AccessoryBuilder = require(Root.Studio.AccessoryBuilder)
+local AutoFit = require(Root.Studio.AutoFit)
+local AvatarCheck = require(Root.Studio.AvatarCheck)
+local HairTypes = require(Root.Core.HairTypes)
 local Theme = require(script.Parent.Parent.Theme)
 local C = require(script.Parent.Parent.Components)
 
@@ -132,13 +135,8 @@ function SetupTab.build(app, page)
 				if not mp then
 					error(err, 0)
 				end
-				local oldParent = mp.Parent
 				local rigAtt = Preview.bodyAttachmentNear(mp, s.attachment)
 				result, detail = AccessoryBuilder.fromMeshPart(mp, settings, rigAtt)
-				-- tidy the importer's now-empty Model
-				if oldParent and oldParent:IsA("Model") and not oldParent:FindFirstChildWhichIsA("BasePart", true) then
-					oldParent:Destroy()
-				end
 			end
 			if not result then
 				error(detail, 0)
@@ -199,6 +197,51 @@ function SetupTab.build(app, page)
 		end
 		tab.refresh()
 	end)
+
+	-- Auto-fit by hair type -----------------------------------------------------------------
+	local hairOptions = {}
+	for _, p in HairTypes.Presets do
+		table.insert(hairOptions, { value = p.key, label = p.label })
+	end
+	C.field(fitSec, "Hair type", function(h)
+		return C.dropdown(h, hairOptions, s.hairType, function(v)
+			s.hairType = v
+			app:changed()
+		end)
+	end)
+	local autoRow = C.grid(fitSec, 2)
+	C.button(autoRow, "Auto-fit (type + bounds)", function()
+		local m = app:master()
+		if not m then
+			app:status("Make a master first.", "warn")
+			return
+		end
+		local tweak = app.presets:getTweak(s.hairType)
+		local last, err = Util.record("Auto-fit", function()
+			return AutoFit.apply(m, app:fitSettings(), s.hairType, tweak)
+		end)
+		if not last then
+			app:status(tostring(err), "fail")
+			return
+		end
+		app.lastAutoFit = last
+		app:status("Auto-fitted as " .. s.hairType .. (if tweak then " + your remembered tweak" else "") .. ", snapped inside bounds", "pass")
+		tab.refresh()
+	end, { primary = true })
+	C.button(autoRow, "Remember my tweak", function()
+		local m = app:master()
+		local last = app.lastAutoFit
+		if not m or not last then
+			app:status("Run Auto-fit first, adjust with the buttons below, then click this.", "warn")
+			return
+		end
+		local tweak = AutoFit.tweakFromCurrent(m, app:fitSettings(), last)
+		if tweak then
+			app.presets:setTweak(last.hairType, tweak)
+			app:status(string.format("Remembered for %s: scale x%.3f, offset %.2f/%.2f/%.2f", last.hairType, tweak.scale, tweak.offset.x, tweak.offset.y, tweak.offset.z), "pass")
+		end
+	end)
+	C.label(fitSec, "Auto-fit sizes and centers the hair on the head for its type, then snaps it inside the bounds. Fine-tune below and click Remember - next time that type starts from your tweak.", { dim = true, small = true })
 
 	local step = 0.05
 	C.field(fitSec, "Step (studs)", function(h)
@@ -303,6 +346,84 @@ function SetupTab.build(app, page)
 		"Moves are in the body attachment's space (Left/Right as the character sees it). Fit changes affect the master; click Generate on the Recolors tab to update recolors.",
 		{ dim = true, small = true }
 	)
+
+	-- Multi-avatar check --------------------------------------------------------------------
+	local avSec = C.section(page, "4. Multi-avatar check", "Classic, R15 default, slender, wide and a dynamic head side by side, with a head/face clipping check from the real mesh.")
+	C.field(avSec, "Dynamic head ID", function(h)
+		return C.textbox(h, {
+			text = if s.dynamicHeadId > 0 then tostring(s.dynamicHeadId) else "",
+			placeholder = "head asset ID (optional)",
+			onCommit = function(t)
+				s.dynamicHeadId = tonumber(string.match(t, "%d+") or "") or 0
+				app:changed()
+			end,
+		})
+	end)
+	local avResults = C.new("Frame", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Parent = avSec,
+	}, { C.new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }) })
+	local avRow = C.grid(avSec, 2)
+	C.button(avRow, "Run multi-avatar check", function()
+		local m = app:master()
+		if not m then
+			app:status("Make a master first.", "warn")
+			return
+		end
+		local extra = {}
+		for _, sel in Selection:Get() do
+			if sel:IsA("Model") and sel:FindFirstChildWhichIsA("Humanoid") then
+				table.insert(extra, sel)
+			end
+		end
+		app:status("Building rigs…")
+		local results = Util.record("Multi-avatar check", function()
+			return AvatarCheck.run(m, app:fitSettings(), s.dynamicHeadId, extra)
+		end) or {}
+		C.clear(avResults)
+		local bad = 0
+		for _, r in results do
+			if not r.ok then
+				bad += 1
+			end
+			C.label(avResults, (if r.ok then "✓ " else "✗ ") .. r.name .. ": " .. r.message, { small = true, color = if r.ok then "Pass" else "Fail" })
+		end
+		app:status(if bad == 0 then "No clipping found - still eyeball the lineup" else bad .. " body type(s) need attention", if bad == 0 then "pass" else "warn")
+	end, { primary = true })
+	C.button(avRow, "Remove check rigs", function()
+		Util.record("Remove check rigs", AvatarCheck.clear)
+		C.clear(avResults)
+	end)
+	C.label(avSec, "Select your own rigs first to include them too (they're copied, not changed).", { dim = true, small = true })
+
+	-- Reset --------------------------------------------------------------------------------
+	local resetSec = C.section(page, "Reset", "Deletes only what the plugin generated for this style (master + recolors). Your imported meshes and textures are never touched. Ctrl+Z restores.")
+	local armed = false
+	local resetBtn
+	resetBtn = C.button(resetSec, "Reset this style", function()
+		if not armed then
+			armed = true
+			resetBtn.Text = "Click again to delete '" .. s.style .. "' items"
+			task.delay(4, function()
+				armed = false
+				resetBtn.Text = "Reset this style"
+			end)
+			return
+		end
+		armed = false
+		resetBtn.Text = "Reset this style"
+		local removed = Util.record("Reset style", function()
+			local rig = Preview.getRig()
+			if rig then
+				Preview.clear(rig)
+			end
+			return Store.removeStyle(s.style)
+		end)
+		app:status(if removed then "Removed generated items for " .. s.style .. " (Ctrl+Z to undo)" else "Nothing to reset", "warn")
+		tab.refresh()
+	end, { danger = true })
 
 	-- Refresh --------------------------------------------------------------------------------
 	function tab.refresh()

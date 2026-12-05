@@ -10,6 +10,7 @@ local Root = script.Parent.Parent.Parent
 local Constants = require(Root.Core.Constants)
 local Validation = require(Root.Core.Validation)
 local Checklist = require(Root.Core.Checklist)
+local Tracking = require(Root.Core.Tracking)
 local Util = require(Root.Studio.Util)
 local Store = require(Root.Studio.Store)
 local Fitter = require(Root.Studio.Fitter)
@@ -181,6 +182,7 @@ function UploadTab.build(app, page)
 		C.button(row, if uploaded then "Undo upload" else "Mark uploaded", function()
 			Util.record("Mark uploaded", function()
 				Store.setMeta(e.wrapper, "Uploaded", not uploaded)
+				Store.setMeta(e.wrapper, "UploadedAt", if uploaded then nil else os.date("%Y-%m-%d"))
 			end)
 			tab.refreshList()
 		end, { width = 84 }).TextSize = Theme.SmallText
@@ -251,6 +253,61 @@ function UploadTab.build(app, page)
 	C.button(actions, "Refresh", function()
 		tab.refreshList()
 	end)
+	-- Prep next: validate → select → title ready to copy ------------------------------------------
+	local prepRow = C.row(queueSec, 30)
+	local titleBox = C.textbox(prepRow, { placeholder = "Title of the prepped item appears here, selected - Ctrl+C" })
+	titleBox.Size = UDim2.new(1, -130, 1, 0)
+	local prepBtn = C.button(prepRow, "Prep next item", function()
+		tab.prepNext()
+	end, { primary = true, width = 124 })
+	prepBtn.Position = UDim2.new(1, -124, 0, 0)
+	C.label(
+		queueSec,
+		"Hotkey: File > Advanced > Customize Shortcuts, search \"Prep next UGC item\" and bind a key. It validates, selects the next Ready item and puts its title here, selected for copying.",
+		{ dim = true, small = true }
+	)
+
+	function tab.prepNext(): boolean
+		local items = currentItems()
+		if #items == 0 then
+			app:status("No items yet - generate recolors first.", "warn")
+			return false
+		end
+		local current = 0
+		local sel = Store.accessoryFrom(Selection:Get()[1])
+		for i, e in items do
+			if e.accessory == sel then
+				current = i
+			end
+		end
+		-- Walk forward (wrapping) from the selection, validating items as we go.
+		for step = 1, #items do
+			local i = (current + step - 1) % #items + 1
+			local e = items[i]
+			if Store.getMeta(e.wrapper, "Uploaded") == true then
+				continue
+			end
+			validateOne(e)
+			e.status = itemStatus(e)
+			if e.status == "Ready" then
+				Inspector.clearCache()
+				Selection:Set({ e.accessory })
+				showDetails(e)
+				tab.refreshList()
+				titleBox.Text = e.accessory.Name
+				titleBox:CaptureFocus()
+				titleBox.SelectionStart = 1
+				titleBox.CursorPosition = #titleBox.Text + 1
+				app:status(`Prepped {e.accessory.Name} - Ctrl+C the title, then right-click > Save to Roblox`, "pass")
+				return true
+			end
+		end
+		Inspector.clearCache()
+		tab.refreshList()
+		app:status("No item is Ready - check the Details of items marked Needs fix.", "warn")
+		return false
+	end
+
 	C.checkbox(queueSec, "Show uploaded items", showUploaded, function(v)
 		showUploaded = v
 		tab.refreshList()
@@ -337,6 +394,106 @@ function UploadTab.build(app, page)
 		app.plugin:OpenScript(m)
 		app:status("Opened ServerStorage.SecretCoUGC_Export (safe to delete)", "pass")
 	end)
+
+	-- Asset IDs & tracking ------------------------------------------------------------------------
+	local trackSec = C.section(
+		page,
+		"Asset IDs & tracking",
+		"After uploading, paste the new IDs or catalog links. One per line: 'Item name = id', 'Color: link', or just the IDs in the order you uploaded."
+	)
+	trackSec.LayoutOrder = exportSec.LayoutOrder + 1
+	local idsBox = C.textbox(trackSec, {
+		multiline = true,
+		mono = true,
+		height = 90,
+		placeholder = "Wolfcut Hair (Black) = 1234567890\nBrown: https://www.roblox.com/catalog/2345678901/…\n3456789012",
+	})
+	local csvBox
+	local function uploadOrder()
+		-- Uploaded items first (by upload date), then the rest in queue order.
+		local items = currentItems()
+		local ordered = {}
+		for i, e in items do
+			table.insert(ordered, { e = e, i = i, up = Store.getMeta(e.wrapper, "Uploaded") == true, at = Store.getMeta(e.wrapper, "UploadedAt") or "" })
+		end
+		table.sort(ordered, function(a, b)
+			if a.up ~= b.up then
+				return a.up
+			end
+			if a.at ~= b.at then
+				return a.at < b.at
+			end
+			return a.i < b.i
+		end)
+		local out = {}
+		for _, o in ordered do
+			table.insert(out, o.e)
+		end
+		return out
+	end
+	local function buildCsv(): string
+		local rows = {}
+		for _, e in uploadOrder() do
+			local id = Store.getMeta(e.wrapper, "AssetId")
+			table.insert(rows, {
+				name = e.accessory.Name,
+				color = e.color,
+				assetId = if type(id) == "string" and id ~= "" then id else nil,
+				price = tostring(Store.getMeta(e.wrapper, "Price") or s.price),
+				date = Store.getMeta(e.wrapper, "UploadedAt") or "",
+			})
+		end
+		return Tracking.csv(rows)
+	end
+	local trRow = C.grid(trackSec, 3)
+	C.button(trRow, "Apply IDs", function()
+		local items = uploadOrder()
+		local targets = {}
+		for _, e in items do
+			table.insert(targets, { name = e.accessory.Name, color = e.color })
+		end
+		local parsed = Tracking.parseIds(idsBox.Text, targets)
+		local n = 0
+		Util.record("Apply asset IDs", function()
+			for index, id in parsed.ids do
+				local e = items[index]
+				Store.setMeta(e.wrapper, "AssetId", id)
+				if Store.getMeta(e.wrapper, "Uploaded") ~= true then
+					Store.setMeta(e.wrapper, "Uploaded", true)
+				end
+				if not Store.getMeta(e.wrapper, "UploadedAt") then
+					Store.setMeta(e.wrapper, "UploadedAt", os.date("%Y-%m-%d"))
+				end
+				n += 1
+			end
+		end)
+		for _, err in parsed.errors do
+			warn("[Secret Co UGC] " .. err)
+		end
+		tab.refreshList()
+		app:status(`Saved {n} asset ID(s)` .. (if #parsed.errors > 0 then ` - {#parsed.errors} line(s) not matched (see Output)` else ""), if #parsed.errors > 0 then "warn" else "pass")
+	end, { primary = true })
+	C.button(trRow, "Build tracking CSV", function()
+		csvBox.Text = buildCsv()
+		app:status("CSV ready - Ctrl+A, Ctrl+C, paste into a .csv file or a spreadsheet", "pass")
+	end)
+	C.button(trRow, "CSV as script", function()
+		local m = ServerStorage:FindFirstChild("SecretCoUGC_Tracking")
+		if not m then
+			m = Instance.new("ModuleScript")
+			m.Name = "SecretCoUGC_Tracking"
+			m.Parent = ServerStorage
+		end
+		local text = buildCsv()
+		local eq = "="
+		while string.find(text, "]" .. eq .. "]", 1, true) do
+			eq ..= "="
+		end
+		;(m :: ModuleScript).Source = "--[" .. eq .. "[\n" .. text .. "\n]" .. eq .. "]\nreturn nil\n"
+		app.plugin:OpenScript(m)
+		app:status("Opened ServerStorage.SecretCoUGC_Tracking (copy everything between the brackets)", "pass")
+	end)
+	csvBox = C.textbox(trackSec, { multiline = true, mono = true, height = 120, placeholder = "Name,Color,Asset ID,Price,Date,URL" })
 
 	tab.refresh = tab.refreshList
 	tab.refreshList()

@@ -123,17 +123,19 @@ export type BuildSettings = {
 }
 
 --[[
-	Convert a MeshPart into an Accessory. The MeshPart itself becomes the Handle (moved, not
-	copied; Ctrl+Z restores it).
+	Convert a MeshPart into an Accessory. A COPY of the MeshPart becomes the Handle; your
+	imported original is never moved, changed or deleted.
 	rigAttachment: if the mesh is currently placed on a rig, pass that rig's body attachment
 	to keep the placement (what the Accessory Fitting Tool does). Otherwise the item is centered
 	in the bounds box.
 ]]
-function AccessoryBuilder.fromMeshPart(meshPart: MeshPart, s: BuildSettings, rigAttachment: Attachment?)
+function AccessoryBuilder.fromMeshPart(original: MeshPart, s: BuildSettings, rigAttachment: Attachment?)
 	local accessory = Instance.new("Accessory")
 	accessory.Name = s.name
 	AccessoryBuilder.setAccessoryType(accessory, s.typeKey)
 
+	local meshPart = original:Clone()
+	meshPart.CFrame = original.CFrame
 	AccessoryBuilder.prepareHandle(meshPart)
 	local removed = AccessoryBuilder.stripExtras(meshPart, nil)
 	meshPart.Parent = accessory

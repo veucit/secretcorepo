@@ -16,11 +16,15 @@ local C = require(script.Parent.Components)
 
 local TAB_MODULES = {
 	{ id = "Setup", label = "Setup & Fit", module = script.Parent.Tabs.SetupTab },
+	{ id = "Bulk", label = "Bulk Import", module = script.Parent.Tabs.BulkTab },
 	{ id = "Recolors", label = "Recolors", module = script.Parent.Tabs.RecolorTab },
-	{ id = "Thumbnail", label = "Thumbnail", module = script.Parent.Tabs.ThumbnailTab },
+	{ id = "Thumbnail", label = "Thumbnails", module = script.Parent.Tabs.ThumbnailTab },
 	{ id = "Upload", label = "Validate & Upload", module = script.Parent.Tabs.UploadTab },
+	{ id = "Pricing", label = "Pricing", module = script.Parent.Tabs.PricingTab },
 	{ id = "Presets", label = "Presets", module = script.Parent.Tabs.PresetsTab },
 }
+
+local TAB_BAR_HEIGHT = 64 -- two rows of 30 + padding
 
 local App = {}
 App.__index = App
@@ -50,7 +54,7 @@ function App:build()
 	self.root = root
 	C.setOverlayRoot(root)
 
-	-- Tab bar (wraps onto two rows when the widget is narrow)
+	-- Tab bar: 4 per row, two rows
 	local bar = C.new("Frame", {
 		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
@@ -59,16 +63,16 @@ function App:build()
 	}, {
 		C.new("UIGridLayout", {
 			SortOrder = Enum.SortOrder.LayoutOrder,
-			CellSize = UDim2.new(0.2, -2, 0, 30),
-			CellPadding = UDim2.fromOffset(2, 0),
+			CellSize = UDim2.new(0.25, -2, 0, 30),
+			CellPadding = UDim2.fromOffset(2, 2),
 		}),
 	})
 	Theme.bind(bar, { BackgroundColor3 = "Titlebar" })
 	self.tabBar = bar
 
 	local content = C.new("Frame", {
-		Position = UDim2.fromOffset(0, 32),
-		Size = UDim2.new(1, 0, 1, -32 - 26),
+		Position = UDim2.fromOffset(0, TAB_BAR_HEIGHT),
+		Size = UDim2.new(1, 0, 1, -TAB_BAR_HEIGHT - 26),
 		BackgroundTransparency = 1,
 		Parent = root,
 	})
@@ -167,6 +171,16 @@ function App:reload()
 	local current = self.currentTab
 	self:buildTabs()
 	self:selectTab(current or "Setup")
+end
+
+-- Hotkey action: validate → select next Ready item → title ready to copy.
+function App:prepNext()
+	self:selectTab("Upload")
+	local t = self.tabs.Upload
+	if t and t.tab.prepNext then
+		return t.tab.prepNext()
+	end
+	return false
 end
 
 function App:status(message: string, kind: string?)

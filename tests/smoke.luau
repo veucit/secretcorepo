@@ -3,7 +3,9 @@
 	Studio. It does not prove Studio behaviour (the mocks are ours), but it executes every
 	module, builds the whole UI, and clicks through the real workflow:
 	  import -> master -> fit -> preview -> recolors -> thumbnail -> validate -> select next
-	  -> mark uploaded -> export -> presets -> legacy SpecialMesh mode.
+	  -> mark uploaded -> export -> presets -> legacy SpecialMesh mode -> hair-type auto-fit
+	  -> multi-avatar check -> generate colors -> contact sheet/showcase -> prep next + IDs/CSV
+	  -> pricing + market toggle -> bulk import -> reset batch / style.
 
 	Run: lune run tests/smoke   (after `rojo build -o build/SecretCoUGCSetup.rbxm`)
 ]]
@@ -12,6 +14,7 @@ local fs = require("@lune/fs")
 local luau = require("@lune/luau")
 local process = require("@lune/process")
 local roblox = require("@lune/roblox")
+local serde = require("@lune/serde")
 
 local Vector3, Vector2, CFrame, Color3 = roblox.Vector3, roblox.Vector2, roblox.CFrame, roblox.Color3
 local Enum = roblox.Enum
@@ -59,6 +62,10 @@ local SUPER = {
 	ModuleScript = "LuaSourceContainer",
 	SpecialMesh = "DataModelMesh",
 	Accessory = "Accoutrement",
+	ImageLabel = "GuiObject",
+	ImageButton = "GuiButton",
+	ViewportFrame = "GuiObject",
+	Texture = "Decal",
 }
 
 local EVENTS = {
@@ -265,6 +272,10 @@ function Methods.IsDescendantOf(self, other)
 	end
 	return false
 end
+function Methods.CaptureFocus(self)
+	rawget(self, "__props").__focused = true
+end
+
 function Methods.GetExtentsSize(_self)
 	return Vector3.new(4, 5, 1)
 end
@@ -416,20 +427,103 @@ local Players = {
 }
 
 local assetReads = { mesh = 0, image = 0 }
+local uploads = {}
+local uploadedPixels = {}
+
+-- Deterministic 32x32 texture per image ID: a base color from the ID with strand shading.
+local function makeTexture(id: string)
+	local n = tonumber(id) or 0
+	local base = if id == "2222" then { 120, 80, 50 } else { (n * 37) % 200 + 30, (n * 91) % 200 + 30, (n * 53) % 200 + 30 }
+	local w, h = 32, 32
+	local b = buffer.create(w * h * 4)
+	for y = 0, h - 1 do
+		for x = 0, w - 1 do
+			local shade = 0.7 + 0.3 * math.sin(x * 0.7) * math.cos(y * 0.3)
+			local o = (y * w + x) * 4
+			buffer.writeu8(b, o, math.clamp(math.floor(base[1] * shade), 0, 255))
+			buffer.writeu8(b, o + 1, math.clamp(math.floor(base[2] * shade), 0, 255))
+			buffer.writeu8(b, o + 2, math.clamp(math.floor(base[3] * shade), 0, 255))
+			buffer.writeu8(b, o + 3, if x == 0 then 0 else 255)
+		end
+	end
+	return { buffer = b, w = w, h = h }
+end
 local AssetService = {
 	CreateEditableMeshAsync = function(_, _content)
 		assetReads.mesh += 1
 		local faces = table.create(3200, 0)
+		local verts = {}
+		for i = 1, 400 do
+			local t = (i / 400) * math.pi * 12
+			local phi = (i / 400) * math.pi / 2
+			verts[i] = Vector3.new(13 * math.cos(t) * math.cos(phi), 12 * math.sin(phi), 12.5 * math.sin(t) * math.cos(phi))
+		end
 		return {
 			GetFaces = function()
 				return faces
 			end,
+			GetVertices = function()
+				local ids = {}
+				for i = 1, #verts do
+					ids[i] = i
+				end
+				return ids
+			end,
+			GetPosition = function(_, vid)
+				return verts[vid]
+			end,
 			Destroy = function() end,
 		}
 	end,
-	CreateEditableImageAsync = function(_, _content)
+	CreateEditableImageAsync = function(_, content)
 		assetReads.image += 1
-		return { Size = Vector2.new(1024, 1024), Destroy = function() end }
+		local id = string.match(content.Uri, "(%d+)$") or "0"
+		local px = uploadedPixels[id] or makeTexture(id)
+		return {
+			Size = Vector2.new(px.w, px.h),
+			ReadPixelsBuffer = function(_, pos, size)
+				assert(pos == Vector2.zero and size == Vector2.new(px.w, px.h), "reads the whole image")
+				local copy = buffer.create(buffer.len(px.buffer))
+				buffer.copy(copy, 0, px.buffer)
+				return copy
+			end,
+			Destroy = function() end,
+		}
+	end,
+	CreateEditableImage = function(_, opts)
+		local img = { Size = opts.Size, destroyed = false }
+		function img.WritePixelsBuffer(_, pos, size, buf)
+			assert(pos == Vector2.zero and size == img.Size, "writes the whole image")
+			assert(buffer.len(buf) == size.X * size.Y * 4, "RGBA8 buffer size")
+			img.buffer = buf
+		end
+		function img.Destroy()
+			img.destroyed = true
+		end
+		return img
+	end,
+	CreateAssetAsync = function(_, img, assetType, params)
+		assert(assetType == Enum.AssetType.Image, "uploads are Image assets")
+		assert(img.buffer ~= nil, "uploaded image has pixels")
+		table.insert(uploads, { params = params, w = img.Size.X, h = img.Size.Y })
+		local id = tostring(100000 + #uploads)
+		uploadedPixels[id] = { buffer = img.buffer, w = img.Size.X, h = img.Size.Y }
+		return Enum.CreateAssetResult.Success, tonumber(id)
+	end,
+}
+
+local httpRequests = {}
+local HttpService = {
+	RequestAsync = function(_, req)
+		table.insert(httpRequests, req)
+		return {
+			Success = true,
+			StatusCode = 200,
+			Body = '{"categories":[{"name":"HairAccessory","medianPrice":85,"floorPrice":65,"trendingCount":12}],"updatedAt":"2026-12-01"}',
+		}
+	end,
+	JSONDecode = function(_, text)
+		return serde.decode("json", text)
 	end,
 }
 
@@ -440,6 +534,12 @@ rawset(game, "__services", {
 	ChangeHistoryService = ChangeHistoryService,
 	Players = Players,
 	AssetService = AssetService,
+	StudioService = {
+		GetUserId = function()
+			return 4242
+		end,
+	},
+	HttpService = HttpService,
 	RunService = {
 		IsRunning = function()
 			return false
@@ -469,6 +569,16 @@ function toolbarButton:SetActive(v)
 	self.active = v
 end
 local openedScripts = {}
+local delayed = {} -- task.delay callbacks; run by flushDelayed()
+local function flushDelayed()
+	local list = delayed
+	delayed = {}
+	for _, d in list do
+		d[1](table.unpack(d, 2, d.n))
+	end
+end
+local pluginActions = {}
+local showcaseWidget = Fake.new("DockWidgetPluginGui")
 local pluginObj = {
 	Unloading = newSignal(),
 	CreateToolbar = function(_, _name)
@@ -478,8 +588,16 @@ local pluginObj = {
 			end,
 		}
 	end,
-	CreateDockWidgetPluginGui = function()
+	CreateDockWidgetPluginGui = function(_, id)
+		if id == "SecretCoUGCShowcase" then
+			return showcaseWidget
+		end
 		return widget
+	end,
+	CreatePluginAction = function(_, id, text)
+		local a = { Triggered = newSignal(), id = id, text = text }
+		pluginActions[id] = a
+		return a
 	end,
 	GetSetting = function(_, k)
 		return settingsStore[k]
@@ -562,9 +680,13 @@ function makeEnv(scriptInst)
 				fn(...)
 			end,
 			delay = function(_, fn, ...)
-				fn(...)
+				table.insert(delayed, table.pack(fn, ...))
+			end,
+			wait = function()
+				return 0
 			end,
 		},
+		ColorSequence = roblox.ColorSequence,
 		Instance = InstanceLib,
 		Vector3 = Vector3,
 		Vector2 = Vector2,
@@ -577,6 +699,9 @@ function makeEnv(scriptInst)
 		Content = {
 			fromUri = function(uri)
 				return { Uri = uri }
+			end,
+			fromObject = function(obj)
+				return { Object = obj }
 			end,
 		},
 		DockWidgetPluginGuiInfo = {
@@ -695,7 +820,7 @@ check(handle and handle.HairAttachment ~= nil, "HairAttachment created")
 check(handle and handle.AvatarPartScaleType and handle.AvatarPartScaleType.Value == "Classic", "AvatarPartScaleType = Classic")
 check(handle and Methods.FindFirstChild(handle, "WeldConstraint") == nil, "importer weld stripped")
 check(master and master.AccessoryType == Enum.AccessoryType.Hair, "AccessoryType = Hair")
-check(model.Parent == nil, "empty importer Model removed")
+check(model.Parent == Workspace and mesh.Parent == model and mesh.Material == Enum.Material.SmoothPlastic, "original import left untouched")
 check(selection[1] == master, "master selected")
 
 local Fitter = requireModule(rootScript.Studio.Fitter)
@@ -835,6 +960,263 @@ check(legacy and legacy.Handle.HairAttachment ~= nil, "attachment carried over")
 selection = { legacy }
 click("Validate selection (any accessory)")
 check(string.find(statusText(), "0 fail", 1, true) ~= nil, "legacy item validates: " .. statusText())
+
+
+print("\n[Auto-fit by hair type]")
+click("MeshPart (AFT)")
+local function pickDropdown(currentLabel, newLabel)
+	local lbl = findGui(function(d)
+		return Methods.IsA(d, "TextLabel") and d.Text == currentLabel and d.Parent and Methods.IsA(d.Parent, "TextButton")
+	end)
+	assert(lbl, "dropdown showing " .. currentLabel .. " not found")
+	lbl.Parent.Activated:Fire()
+	click("  " .. newLabel)
+end
+local function boxInField(labelText)
+	local l = findGui(function(d)
+		return Methods.IsA(d, "TextLabel") and d.Text == labelText
+	end)
+	assert(l, "field not found: " .. labelText)
+	return Methods.FindFirstChildWhichIsA(l.Parent, "TextBox", true)
+end
+local function commit(box, text)
+	box.Text = text
+	box.FocusLost:Fire()
+end
+flushDelayed()
+local working = settingsStore["SecretCoUGCSetup_v1_working"]
+local fsNow = { typeKey = "Hair", attachment = "HairAttachment", bodyScale = working.bodyScale }
+pickDropdown("None (just fit bounds)", "Wolfcut")
+master = Store.getMaster("Wavy Bob")
+click("Auto-fit (type + bounds)")
+check(string.find(statusText(), "Auto-fitted as Wolfcut", 1, true) ~= nil, "auto-fit ran: " .. statusText())
+check(Fitter.check(master, fsNow) == true, "auto-fit result is inside bounds")
+click("Up ↑")
+click("Remember my tweak")
+local tweaks = settingsStore["SecretCoUGCSetup_v1_tweaks"]
+check(tweaks and tweaks.Wolfcut and tweaks.Wolfcut.offset.y > 0, "tweak remembered per hair type (offset up)")
+click("Auto-fit (type + bounds)")
+check(string.find(statusText(), "remembered tweak", 1, true) ~= nil, "auto-fit reuses the remembered tweak")
+
+print("\n[Multi-avatar check]")
+commit(textboxWithPlaceholder("head asset ID (optional)"), "123456789")
+click("Run multi-avatar check")
+local lineup = Methods.FindFirstChild(Workspace, "SecretCo UGC Avatar Check")
+check(lineup ~= nil and #Methods.GetChildren(lineup) == 5, "5 body types in the lineup (incl. dynamic head)")
+local wearing = 0
+for _, r in Methods.GetChildren(lineup or Fake.new("Model")) do
+	if Methods.FindFirstChild(r, "CheckItem") then
+		wearing += 1
+	end
+end
+check(wearing == 5, "every rig wears the item")
+local resultLabels = 0
+for _, d in Methods.GetDescendants(widget) do
+	if Methods.IsA(d, "TextLabel") and (string.sub(d.Text, 1, 4) == "✓ " or string.sub(d.Text, 1, 4) == "✗ ") then
+		resultLabels += 1
+	end
+end
+check(resultLabels >= 5, "per-body clipping results shown (" .. resultLabels .. ")")
+click("Remove check rigs")
+check(Methods.FindFirstChild(Workspace, "SecretCo UGC Avatar Check") == nil, "check rigs removed")
+
+print("\n[Generate colors from one texture]")
+click("Use the master's texture as base")
+check(textboxWithPlaceholder("rbxassetid://… (Image ID)").Text == "rbxassetid://2222", "base = master's texture")
+click("Preview colors")
+local previews = 0
+for _, d in Methods.GetDescendants(widget) do
+	if Methods.IsA(d, "ImageLabel") and d.ImageContent and d.ImageContent.Object then
+		previews += 1
+	end
+end
+check(previews == 6, "6 preview swatches for the Basic palette (got " .. previews .. ")")
+check(string.find(statusText(), "6 preview(s)", 1, true) ~= nil, "preview status: " .. statusText())
+click("Create & upload")
+colorsBox = findGui(function(d) -- the tab was rebuilt
+	return Methods.IsA(d, "TextBox") and d.MultiLine and string.find(d.PlaceholderText, "Black=rbxassetid", 1, true) ~= nil
+end)
+check(#uploads >= 5, "uploaded generated textures (" .. #uploads .. ")")
+check(uploads[1] and uploads[1].params.CreatorId == 4242 and uploads[1].params.CreatorType == Enum.AssetCreatorType.User, "uploads owned by the current user")
+check(uploads[1] and uploads[1].w == 32 and uploads[1].h == 32, "full-resolution recolor uploaded")
+check(string.find(colorsBox.Text, "=rbxassetid://100001", 1, true) ~= nil, "new IDs appended to the color list")
+check(string.find(colorsBox.Text, "Black=rbxassetid://9001", 1, true) == nil and string.find(colorsBox.Text, "Black=rbxassetid://100001", 1, true) ~= nil, "same-named color replaced by the new upload")
+check(string.find(statusText(), "replaced 3 same-named", 1, true) ~= nil, "replacement reported: " .. statusText())
+local httpBefore = #httpRequests
+colorsBox.Text = "A=rbxassetid://9001\nB=rbxassetid://9001"
+click("Check similarity of these textures")
+check(string.find(statusText(), "too similar", 1, true) ~= nil, "identical textures flagged: " .. statusText())
+colorsBox.Text = "Black=rbxassetid://100001\nBrown=rbxassetid://100002"
+click("Check similarity of these textures")
+check(string.find(statusText(), "Similarity OK", 1, true) ~= nil, "generated recolors are distinct: " .. statusText())
+check(#httpRequests == httpBefore, "no HTTP requests from recolor/similarity features")
+
+print("\n[Contact sheet & showcase]")
+colorsBox.Text = "Black=rbxassetid://9001\nDark Brown = 9002\nPink=9003"
+click("Generate / update recolors")
+local styleCount = 0
+for _, e in Store.listItems() do
+	if e.style == "Wavy Bob" then
+		styleCount += 1
+	end
+end
+click("Render contact sheet")
+local vps = 0
+for _, d in Methods.GetDescendants(widget) do
+	if d.ClassName == "ViewportFrame" and d.CurrentCamera and Methods.FindFirstChildWhichIsA(d, "BasePart") then
+		vps += 1
+	end
+end
+check(vps == styleCount, "contact sheet: one viewport with camera + item per recolor (" .. vps .. "/" .. styleCount .. ")")
+click("Open showcase window")
+check(showcaseWidget.Enabled == true, "showcase window opened")
+local showcaseTitle = nil
+local showcaseVps = 0
+for _, d in Methods.GetDescendants(showcaseWidget) do
+	if d.ClassName == "TextLabel" and d.Text == "Wavy Bob" then
+		showcaseTitle = d
+	end
+	if d.ClassName == "ViewportFrame" then
+		showcaseVps += 1
+	end
+end
+check(showcaseTitle ~= nil and showcaseVps == styleCount, "showcase has title and every color")
+
+print("\n[Prep next + tracking]")
+selection = {}
+click("Prep next item")
+local prepped = Store.accessoryFrom(selection[1])
+local titleBox = textboxWithPlaceholder("Title of the prepped item appears here, selected - Ctrl+C")
+check(prepped ~= nil and titleBox.Text == prepped.Name, "prep next selects a Ready item and shows its title")
+check(rawget(titleBox, "__props").__focused == true and titleBox.SelectionStart == 1, "title box focused and selected for copying")
+local action = pluginActions["SecretCoUGCPrepNext"]
+check(action ~= nil, "plugin action registered for the hotkey")
+if action then
+	action.Triggered:Fire()
+end
+local prepped2 = Store.accessoryFrom(selection[1])
+check(prepped2 ~= nil and prepped2 ~= prepped, "hotkey preps the following item")
+-- Mark the first prepped one uploaded
+local markBtn = button("Mark uploaded")
+markBtn.Activated:Fire()
+local uploadedWrapper = nil
+for _, e in Store.listItems() do
+	if Store.getMeta(e.wrapper, "UploadedAt") then
+		uploadedWrapper = e
+	end
+end
+check(uploadedWrapper ~= nil and string.match(Store.getMeta(uploadedWrapper.wrapper, "UploadedAt"), "^%d%d%d%d%-%d%d%-%d%d$") ~= nil, "Mark uploaded records the date")
+local idsBox = findGui(function(d)
+	return Methods.IsA(d, "TextBox") and string.find(d.PlaceholderText, "Wolfcut Hair (Black) = 1234567890", 1, true) ~= nil
+end)
+idsBox.Text = uploadedWrapper.accessory.Name .. " = 5550001\nhttps://www.roblox.com/catalog/5550002/x"
+click("Apply IDs")
+check(string.find(statusText(), "Saved 2 asset ID(s)", 1, true) ~= nil, "IDs applied: " .. statusText())
+check(Store.getMeta(uploadedWrapper.wrapper, "AssetId") == "5550001", "ID matched by name")
+click("Build tracking CSV")
+local csvBox = textboxWithPlaceholder("Name,Color,Asset ID,Price,Date,URL")
+check(string.match(csvBox.Text, "^[^\n]*") == "Name,Color,Asset ID,Price,Date,URL", "CSV header")
+check(string.find(csvBox.Text, "5550001", 1, true) ~= nil and string.find(csvBox.Text, "https://www.roblox.com/catalog/5550002", 1, true) ~= nil, "CSV has IDs and catalog URLs")
+click("CSV as script")
+check(openedScripts[#openedScripts].Name == "SecretCoUGC_Tracking", "CSV opened as script")
+
+print("\n[Pricing]")
+local resultsLabel = findGui(function(d)
+	return Methods.IsA(d, "TextLabel") and string.find(d.Text, "Break even:", 1, true) ~= nil
+end)
+check(resultsLabel ~= nil, "break-even shown")
+commit(boxInField("Variants"), "6")
+commit(boxInField("Price (Robux)"), "100")
+check(resultsLabel and string.find(resultsLabel.Text, "earn 34 Robux per sale", 1, true) ~= nil, "share at 100/65 → 34 per sale: " .. (resultsLabel and resultsLabel.Text or ""))
+check(resultsLabel and string.find(resultsLabel.Text, "Break even: 32 sales per variant (192 total)", 1, true) ~= nil, "break-even 32/variant")
+commit(boxInField("Price (Robux)"), "50")
+check(resultsLabel and string.find(resultsLabel.Text, "below the price floor", 1, true) ~= nil, "below-floor warning")
+commit(boxInField("Price (Robux)"), "65")
+click("Fetch")
+check(#httpRequests == 0, "market fetch does nothing while the toggle is off")
+click("Allow fetching market data")
+click("Fetch")
+check(#httpRequests == 1, "one request when on")
+local req = httpRequests[1]
+check(req and req.Url == "https://ipguard.tech/api/public/trends/market" and req.Method == "GET" and req.Headers == nil and req.Body == nil, "anonymous GET: exact URL, no headers, no body")
+local marketLabel = findGui(function(d)
+	return Methods.IsA(d, "TextLabel") and string.find(d.Text, "median 85", 1, true) ~= nil
+end)
+check(marketLabel ~= nil and string.find(marketLabel.Text, "12 trending", 1, true) ~= nil, "market numbers shown")
+click("Use market floor")
+check(boxInField("Price floor").Text == "65", "market floor applied")
+
+print("\n[Bulk import]")
+local imports = Fake.new("Folder")
+imports.Name = "Imports"
+imports.Parent = Workspace
+local wolfModel = Fake.new("Model")
+wolfModel.Name = "wolfcut_mesh"
+wolfModel.Parent = imports
+local wolfMesh = Fake.new("MeshPart")
+wolfMesh.Name = "MeshPart"
+wolfMesh.Size = Vector3.new(2.4, 2.2, 2.6)
+wolfMesh.MeshSize = Vector3.new(24, 22, 26)
+wolfMesh.MeshId = "rbxassetid://3333"
+wolfMesh.CFrame = CFrame.new(30, 2, 0)
+wolfMesh.Parent = wolfModel
+local bunMesh = Fake.new("MeshPart")
+bunMesh.Name = "bun"
+bunMesh.Size = Vector3.new(2, 2.5, 2)
+bunMesh.MeshSize = Vector3.new(20, 25, 20)
+bunMesh.MeshId = "rbxassetid://4444"
+bunMesh.Parent = imports
+for name, id in { ["wolfcut_black.png"] = "rbxassetid://7001", ["wolfcut_brown.png"] = "rbxassetid://7002", ["bun_base.png"] = "rbxassetid://7100" } do
+	local d = Fake.new("Decal")
+	d.Name = name
+	d.Texture = id
+	d.Parent = imports
+end
+selection = { imports }
+textboxWithPlaceholder("wolfcut_black.png = 1234567\nwolfcut_brown.png = 2345678\nbob_base.png = 3456789").Text = "wolfcut_pink.png = 7003"
+click("Scan")
+local planLabel = findGui(function(d)
+	return Methods.IsA(d, "TextLabel") and string.find(d.Text, "mesh(es)", 1, true) ~= nil
+end)
+check(planLabel and string.find(planLabel.Text, "Wolfcut: 3 color(s)", 1, true) ~= nil, "plan pairs wolfcut with 3 colors: " .. (planLabel and planLabel.Text or ""))
+check(planLabel and string.find(planLabel.Text, "Bun: 0 color(s) + base texture", 1, true) ~= nil, "plan finds the bun base texture")
+click("Build everything")
+check(string.find(statusText(), "Built 2 style(s), 4 item(s)", 1, true) ~= nil, "one click builds both styles: " .. statusText())
+local byStyle = {}
+for _, e in Store.listItems() do
+	byStyle[e.style] = (byStyle[e.style] or 0) + 1
+end
+check(byStyle.Wolfcut == 3 and byStyle.Bun == 1, "3 wolfcut recolors + bun original")
+check(Store.getMaster("Wolfcut") ~= nil and Store.getMaster("Bun") ~= nil, "masters built")
+local wolfItem
+for _, e in Store.listItems() do
+	if e.style == "Wolfcut" and e.color == "Pink" then
+		wolfItem = e
+	end
+end
+check(wolfItem and wolfItem.accessory.Handle.TextureID == "rbxassetid://7003", "pasted texture applied")
+check(wolfMesh.Parent == wolfModel and wolfMesh.CFrame == CFrame.new(30, 2, 0) and #Methods.GetChildren(imports) == 5, "bulk originals untouched")
+check(Store.getMeta(wolfItem.wrapper, "Batch") ~= nil, "items tagged with batch id")
+click("Reset last batch")
+check(Store.getMaster("Wolfcut") ~= nil, "first click only arms reset")
+local function clickPrefix(prefix)
+	local b = findGui(function(d)
+		return Methods.IsA(d, "TextButton") and string.sub(d.Text, 1, #prefix) == prefix
+	end)
+	assert(b, "button with prefix not found: " .. prefix)
+	b.Activated:Fire()
+end
+clickPrefix("Click again to remove batch")
+check(Store.getMaster("Wolfcut") == nil and Store.getMaster("Bun") == nil, "batch reset removes the bulk styles")
+check(Store.getMaster("Wavy Bob") ~= nil, "batch reset leaves other styles")
+check(wolfMesh.Parent == wolfModel and #Methods.GetChildren(imports) == 5, "batch reset leaves originals")
+
+print("\n[Reset style]")
+click("Reset this style")
+clickPrefix("Click again to delete 'Wavy Bob'")
+check(Store.getStyleFolder("Wavy Bob", false) == nil, "style reset removes master + recolors")
+check(model.Parent == Workspace and mesh.Parent == model and mesh.TextureID == "rbxassetid://2222", "style reset leaves the original import")
+flushDelayed()
 
 print("\n[Theme + unload]")
 themeChanged:Fire()

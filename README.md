@@ -5,6 +5,10 @@ It converts the mesh, fits it inside bounds, makes the recolors, writes names an
 sets up thumbnails, validates the items and keeps an upload queue. The only manual step left is the one
 Roblox reserves for you: **right-click > Save to Roblox > Avatar Item**, then confirm the fee.
 
+**The fast path (many styles at once):** select your imported meshes and textures, open **Bulk
+Import**, click **Build everything**, then **Validate & Upload > Prep next item** (or your hotkey) →
+Save to Roblox → repeat. See [One-click flow](#one-click-flow).
+
 > Plugins can't create or publish avatar items. `AssetService:CreateAssetAsync` doesn't
 > support avatar asset types. This plugin doesn't try to get around that, and it doesn't use cookies
 > or legacy web APIs.
@@ -26,6 +30,25 @@ From a clone of the repo you can run this instead:
 
 To update, replace the file and restart Studio. Your presets are kept: they live in Studio's plugin
 settings, not in the file.
+
+---
+
+## One-click flow
+
+1. **Import** every mesh with **Home > Import 3D**. Upload your textures as **Images** (Asset Manager
+   or Creator Hub) and name them by file, e.g. `wolfcut_black.png`, `wolfcut_brown.png`.
+2. **Setup & Fit tab:** set the type, body scale and **Hair type** once (e.g. Wolfcut).
+3. **Bulk Import tab:** select the imported Models/MeshParts (and any Decals/ImageLabels/StringValues
+   holding texture IDs), or paste `file name = image id` lines. Click **Scan** to see the plan, then
+   **Build everything**. Every style gets a fitted master and every color its own accessory, with names,
+   descriptions and thumbnail cameras. Styles with only a `*_base` texture can be auto-recolored.
+4. **Validate & Upload tab:** click **Prep next item** (or press your hotkey). It validates, selects the
+   next Ready item and puts its title in a box, already selected. Press <kbd>Ctrl</kbd>+<kbd>C</kbd>,
+   then right-click the selection > **Save to Roblox > Avatar Item**. That click is the only manual step.
+5. When the batch is up, paste the new asset IDs back and click **Build tracking CSV**.
+
+Everything the plugin changes in the place is one undo step per click (<kbd>Ctrl</kbd>+<kbd>Z</kbd>).
+Your imported meshes and textures are only read, never moved, changed or deleted.
 
 ---
 
@@ -61,6 +84,21 @@ translucent box: green means inside bounds, red means outside. The label shows t
 - **Save fit to settings** stores the fit so a preset can restore it.
 - Rotating after a tight fit can push the corners out. Click **Fit inside bounds** again.
 
+**Auto-fit by hair type.** Pick a **Hair type** (Short messy, Wolfcut, Long wavy, Pigtails, Bun) and
+click **Auto-fit (type + bounds)**. It scales the hair to a typical width for that type, centers it on
+the head with the right lift and pull-back, then snaps it inside the bounds. Fine-tune with the nudge
+and scale buttons, then click **Remember my tweak**: the next Auto-fit of that hair type (any style,
+and every bulk import) starts from your adjustment. The preset numbers are starting points; tune them
+in `src/Core/HairTypes.lua` if your artist's meshes differ.
+
+**Multi-avatar check.** Click **Run multi-avatar check** to line up Classic, R15 default, Slender,
+Wide and (if you paste a head asset ID) Dynamic head rigs at the left of the map, each wearing the
+master. Each rig reports whether the hair goes inside the head or covers the face band, measured from
+the real mesh vertices. Select your own rigs first to include them. **Remove check rigs** cleans up.
+
+**Reset this style** (bottom of Setup & Fit, click twice) deletes the master and recolors of the
+current style. It never touches your imports, and Ctrl+Z restores.
+
 **4. Recolors tab.** Paste one color per line:
 ```
 Black=rbxassetid://1234567
@@ -78,12 +116,48 @@ click **Generate / update recolors**.
   readable. Emoji, accents and unusual symbols are stripped.
 - Running it again updates items in place, matched by color name. Prices and Uploaded flags are kept.
   Uploaded items are never rebuilt.
+- **Smart descriptions:** put several description templates in the box separated by a line with `---`;
+  recolors rotate through them. **Keywords each** gives every recolor a rotating window of that many
+  words from your keyword pool (`{Keywords}`), so listings aren't identical; `{AllKeywords}` is the
+  whole pool. Descriptions are cut at a word boundary to the length limit, and the preview shows the
+  count.
+- **Check similarity of these textures** reads every texture in the list and flags pairs that look too
+  alike (see the similarity guard below).
+
+**Generate colors from one texture** (Recolors tab). Instead of painting every color:
+1. Paste the base texture's Image ID, or click **Use the master's texture as base**.
+2. Pick a mode:
+   - **Keep shading** (default): moves the texture's average color to the target and keeps all the
+     light/dark strand detail. Best for hair.
+   - **Colorize**: like Photoshop's Colorize. Takes the brightness and paints the target hue. Good for
+     greyscale bases.
+   - **Hue shift**: rotates the hue only. Good for stylised, already-saturated hair.
+3. Pick a palette: **Basic** (black, brown, dark brown, blonde, white, pink), **Pastel**, **Goth**, or
+   **Custom** (`#2B1B17, Cherry Cola=#4A0E1A, …`). *Shading x* boosts or flattens contrast.
+4. **Preview colors** shows a grid of small previews, each with its auto name (nearest named hair color,
+   e.g. "Platinum Blonde"; duplicates become Light/Dark or get a number) and a similarity verdict.
+5. **Create & upload** recolors at full resolution and uploads each as an **Image** asset you (or your
+   group) own, then adds `Name=rbxassetid://…` lines to the color list. Same-named lines are replaced.
+   Click **Generate / update recolors** to build the accessories.
+
+*Similarity guard:* colors are compared with CIEDE2000 ΔE (about 1 = barely visible, 2–10 = noticeable
+side by side, 10+ = clearly different). Below **Warn ΔE** (default 12) the preview is yellow; below
+**Block ΔE** (default 6) it's red and never uploaded. Each variant is compared with every earlier one
+and with the base. Untick "Also upload colors flagged as close" to skip yellow ones too.
+
+Uploads are real assets: they can't be undone with Ctrl+Z, count toward your upload limits and go
+through moderation (they may show as pending for a while). Nothing is ever published as an avatar item.
 
 **5. Thumbnail tab.** Choose a preset (Front 3/4, Front, Side, Back 3/4, Top 3/4) or set
 yaw/pitch/zoom yourself. Click **Apply preset to all items**. Every recolor gets the same relative camera,
 so the framing matches exactly. **Look through selected** previews the shot in the viewport.
 - *Most reliable option:* frame one item with Roblox's **UGC Custom Thumbnail Tool** (Toolbox asset
   11628621048), select it, and click **Copy selected item's thumbnail to all in style**.
+- **Render contact sheet** shows every recolor of the style through its own thumbnail camera in a
+  grid, so you can spot framing or color problems at a glance.
+- **Open showcase window** opens a separate 4:5 window with a promo layout (Grid, or Hero + strip), the
+  title (defaults to the style name), color count and price. Resize it and screenshot it
+  (<kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>) for X or TikTok.
 
 **6. Validate & Upload tab.** Click **Validate all**. Each item gets *Ready*, *Needs fix* or *Uploaded*.
 Click an item to see its checks:
@@ -109,10 +183,53 @@ point, and you can hover an error to see details. Pay the fee, then click **Mark
 Before the first upload of a batch, also run Studio's built-in UGC validation from the **Avatar** tab on
 one item. That is the official check.
 
+**Prep next item** does the selecting for you: it validates items from the current selection onward,
+selects the first Ready one, and puts its title in the box with the text selected for copying. Mark
+uploaded records the date.
+
+*Hotkey:* **File > Advanced > Customize Shortcuts**, search **Prep next UGC item** and bind a key
+(e.g. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd>). It has no default key so it can't clash with
+Studio's shortcuts.
+
+**Asset IDs & tracking.** After uploading, paste the IDs or catalog links, one per line:
+```
+Wolfcut Hair (Black) = 1234567890          matched by item name
+Brown: https://www.roblox.com/catalog/2345678901/…   matched by color (if unique)
+3456789012                                  next item in upload order
+```
+**Apply IDs** stores them (and marks those items uploaded). **Build tracking CSV** gives
+`Name,Color,Asset ID,Price,Date,URL` for a spreadsheet. **CSV as script** opens it in a script tab.
+
 **8. Export.** **Build export** fills a box you can copy (<kbd>Ctrl</kbd>+<kbd>A</kbd>,
 <kbd>Ctrl</kbd>+<kbd>C</kbd>), as text blocks or TSV for Sheets. **Open as script** puts the same text in
 `ServerStorage.SecretCoUGC_Export`, which is safe to delete. Prices default to 65 and can be edited per
 row.
+
+**Pricing tab.**
+- *Break-even calculator* (offline): variants (defaults to the style's item count), price, price floor,
+  upload fee (80), advance (1000 by default for hair; untick if it doesn't apply), and the share curve.
+  It shows your Robux per sale, the cost per variant and in total, and how many sales each variant
+  needs to break even. Example: 6 variants at 65 Robux with a 65 floor: 30% share → 19 Robux per sale,
+  1,080 cost per variant → 57 sales each.
+- *Share curve* is `price÷floor : share` points with a straight line between them. The default is your
+  rule, 30% at the floor up to 70% at 6× the floor. Roblox's docs show a slightly different curve
+  (e.g. 37% at 1.3×), so check Creator Hub's current table and edit the points if needed.
+- *Market data* (**off by default**): tick **Allow fetching market data**, then **Fetch**. It shows the
+  median, floor and trending count for your item type, and **Use market floor** copies the floor into
+  the calculator. If the site is down or changes format it just says "unavailable".
+
+**Bulk Import tab.** Filename pairing rules:
+- A texture belongs to the mesh whose name it contains (`wolfcut_mesh` + `wolfcut_black.png`). The
+  longest matching style name wins, so `wolf` and `wolfcut` can coexist. With a single mesh, every
+  texture pairs with it.
+- What's left after the style is the color: `wolfcut_dark_brown.png` → "Dark Brown". Version and noise
+  words (`final`, `v2`, `tex`, `diffuse`, `albedo`, `color`, …) are ignored. camelCase is split.
+- `*_base` / `*_original` is the base texture: used for palette generation (if ticked) or as the
+  "Original" color.
+- `*_normal`, `*_roughness`, `*_metalness` are PBR maps for that color, or for every color if they
+  have no color word.
+- Generic mesh names (`MeshPart`, `Handle`) use their Model's name instead.
+- **Reset last batch** (click twice) removes only the styles that bulk run created.
 
 **Presets tab.** Save or load everything per style with `plugin:SetSetting`. That covers the
 type/attachment/scale, handle and texture modes, the saved fit, the templates, keywords, price, the
@@ -127,9 +244,30 @@ Workspace
       Wavy Bob Hair (Black)        <- wrapper Folder (holds price/status attributes)
         Wavy Bob Hair (Black)      <- the Accessory you Save to Roblox
   SecretCo UGC Preview             <- preview dummy (delete any time)
+  SecretCo UGC Avatar Check        <- multi-avatar lineup (delete any time)
 ```
-Checklist data (color, price, description, uploaded) is stored as attributes on the **wrapper
+Checklist data (color, price, description, uploaded, upload date, asset ID, batch) is stored as attributes on the **wrapper
 Folder**, never on the Accessory, so nothing extra gets uploaded.
+
+---
+
+## Safety & privacy
+
+- **Undo:** every action that changes the place is wrapped in a `ChangeHistoryService` recording, so
+  one Ctrl+Z undoes one click (a whole bulk build included). Image uploads are the exception: they
+  create assets on Roblox and can't be undone from Studio.
+- **Originals are never touched:** masters are built from a *copy* of your mesh; texture sources are
+  only read. Reset buttons only delete things inside `Workspace > SecretCo UGC`.
+- **No login, cookies or web APIs.** The plugin never publishes anything, never clicks Save to Roblox,
+  and only uses documented Studio plugin APIs.
+- **Network:** the plugin makes **one** kind of request, and only when you tick *Allow fetching market
+  data* and click *Fetch*: an HTTPS `GET https://ipguard.tech/api/public/trends/market` with no query
+  string, headers or body. No user ID, group, item names, IDs or settings are sent. (The site sees your
+  IP address, like any web request.) Responses are cached for 10 minutes and only numbers are read.
+  Studio asks you to allow the domain the first time. This is a third-party site, not Roblox.
+- **Image uploads** go through Roblox's own `AssetService:CreateAssetAsync`, and only when you click
+  *Create & upload* (or build a bulk batch with palette generation ticked).
+- Settings, presets and remembered tweaks stay in Studio's local plugin settings.
 
 ---
 
@@ -142,13 +280,19 @@ Tools (pinned in `rokit.toml`): Rojo 7.7.1, Lune 0.11.2, Selene 0.33.0.
 ./scripts/test.sh      # selene lint + unit tests + end-to-end smoke test
 ```
 
-- **Unit tests** (`tests/*.spec.luau`, 82 tests): the pure modules in `src/Core`, which are bounds math,
+- **Unit tests** (`tests/*.spec.luau`, 157 tests): the pure modules in `src/Core`, which are bounds math,
   fitting, name templating and sanitizing, color list parsing, validation rules, checklist/export,
-  presets and thumbnail camera math. They use a small TestEZ-compatible runner (`tests/TestEZLite.luau`)
+  presets, thumbnail camera math, **color difference (CIEDE2000 against Sharma et al.'s published test
+  pairs), Lab conversion, recolor modes, color naming, palettes, the similarity guard, filename pairing,
+  the description writer, hair-type placement, clipping analysis, break-even math, ID parsing/CSV and the
+  market parser**. They use a small TestEZ-compatible runner (`tests/TestEZLite.luau`)
   so they run under Lune without Studio.
-- **Smoke test** (`tests/smoke.luau`, 55 checks): loads the *built* `.rbxm`, runs every module against a
+- **Smoke test** (`tests/smoke.luau`, 111 checks): loads the *built* `.rbxm`, runs every module against a
   mocked Studio API, and clicks through the whole workflow in the real UI. The steps are import, master,
-  fit, preview, recolors, thumbnail, validate, select next, mark uploaded, export, presets and legacy mode.
+  fit, preview, recolors, thumbnail, validate, select next, mark uploaded, export, presets, legacy mode,
+  hair-type auto-fit + remembered tweak, multi-avatar check, generate/preview/upload colors, similarity
+  check, contact sheet + showcase, prep next + hotkey, ID paste + CSV, pricing + market toggle (and that
+  no request is made while it's off), bulk import, batch reset and style reset (originals untouched).
   The mocks are ours, so this catches logic and wiring bugs, not Studio API differences. See
   "Test in Studio" below.
 
@@ -156,7 +300,9 @@ Source layout:
 ```
 src/init.server.lua          plugin entry (toolbar + dock widget)
 src/Core/      pure Luau, unit-tested: Constants Bounds Template Colors Validation Checklist Presets ThumbnailMath
+               ColorMath Palettes ColorNames Similarity Pairing Describer HairTypes Clipping Economics Tracking Market
 src/Studio/    Instance work: AccessoryBuilder Fitter Preview Recolor Textures Thumbnail Inspector Store PresetStore Util
+               ImageOps VariantGenerator AutoFit AvatarCheck BulkImport MarketClient
 src/UI/        App, Theme (follows Studio light/dark), Components, Tabs/*
 ```
 
@@ -181,7 +327,13 @@ Dec 2026. The pages used were `avatar/rigid-accessories/specifications.md`,
 | Thumbnail data | `ThumbnailConfiguration` with `ThumbnailCameraTarget` (ObjectValue) and `ThumbnailCameraValue` (CFrameValue, relative to the Handle) | Docs say a `ThumbnailConfiguration` "parents a CameraTarget and CameraValue". The exact child names, classes and relative-vs-world CFrame are **not confirmed** ⚠️. Use the official-tool copy flow if in doubt. |
 | Name / description limits | 50 / 1000 chars | **Not stated** in the docs that were read ⚠️ (editable on the Presets tab) |
 | Price | 65 default | Your default. Roblox sets a dynamic price floor per asset type; Creator Hub shows it ⚠️ |
-| Upload fee | not used by code | Docs: 80 Robux per submission (500 for emissive-mask items), plus a refundable publishing advance |
+| Upload fee | 80 (calculator default, editable) | Docs: 80 Robux per submission (500 for emissive-mask items), plus a publishing advance. The 1000 advance default is your number ⚠️ |
+| Creator share | 30% at floor → 70% at 6× floor (editable curve) | Your rule. The docs' commission table differs slightly (e.g. 37% at 1.3×) ⚠️ |
+| EditableImage | `AssetService:CreateEditableImageAsync`, `CreateEditableImage`, `ReadPixelsBuffer`/`WritePixelsBuffer` (RGBA8 `buffer`), `ImageLabel.ImageContent = Content.fromObject(img)` | Documented APIs. Max size (1024×1024 when written), memory budget and the "allow Mesh/Image APIs" setting are ⚠️ |
+| Image upload | `AssetService:CreateAssetAsync(editableImage, Enum.AssetType.Image, {Name, Description, CreatorId, CreatorType})` | Documented for plugins. Prompts, rate limits and moderation behaviour ⚠️ |
+| EditableMesh vertices | `CreateEditableMeshAsync`, `GetVertices`, `GetPosition` (multi-avatar clipping) | Documented; needs permission to the mesh ⚠️ |
+| Hotkey | `plugin:CreatePluginAction` (bind in Customize Shortcuts) | Documented ✅ |
+| HTTP | `HttpService:RequestAsync` (market panel only) | Plugins may make requests after the user allows the domain ✅. The ipguard.tech response format could not be checked (the site was unreachable from the build machine) ⚠️ |
 | Plugin APIs | `plugin:CreateDockWidgetPluginGui`, `CreateToolbar`, `GetSetting`/`SetSetting`, `OpenScript`; `ChangeHistoryService:TryBeginRecording`; `Selection`; `Players:CreateHumanoidModelFromDescription`; `AssetService:CreateEditableMeshAsync`/`CreateEditableImageAsync`; `settings().Studio.Theme` | Standard plugin APIs. EditableMesh/EditableImage availability and permissions are ⚠️ |
 
 ### Please check these in Studio (I couldn't run Studio here)
@@ -204,6 +356,20 @@ Dec 2026. The pages used were `avatar/rigid-accessories/specifications.md`,
    validation ever complains about it, uncheck Anchored on that Handle and tell me.
 7. **Legacy Part + SpecialMesh mode:** Check that the size looks right. It uses
    `MeshPart.MeshSize`; if that isn't readable it falls back to a scale of 1,1,1 and warns you.
+8. **Generate colors:** *Preview colors* needs EditableImage to read your base texture. If it fails,
+   check the texture is ≤ 1024×1024, that you own it, and **Game Settings > Security > Allow Mesh /
+   Image APIs**. Then *Create & upload* one color first and confirm the Image appears in your
+   inventory/Asset Manager with you (or the group) as owner, and how long moderation takes.
+9. **Preview swatches** use `ImageContent`. If they stay blank, tell me your Studio version.
+10. **Multi-avatar check:** Confirm the 5 rigs spawn with visibly different bodies, the dynamic head
+    loads, and the clip/face verdicts match what you see. Rigs for other body types get the item scaled
+    by head size, which approximates (not reproduces) Roblox's accessory scaling.
+11. **Hair-type presets:** the size/lift/pull-back numbers are educated starting points. Run Auto-fit on
+    a few real meshes, tweak, and Remember.
+12. **Contact sheet / showcase:** ViewportFrames use simpler lighting than real thumbnails.
+13. **Market data:** Turn it on, Fetch, and allow the domain when Studio asks. If it says
+    "unavailable (no data for Hair)", send me a sample of the JSON and I'll match its format.
+14. **Hotkey:** Bind *Prep next UGC item* and check the title box gets focus with the text selected.
 
 ## Limitations
 
@@ -216,3 +382,8 @@ Dec 2026. The pages used were `avatar/rigid-accessories/specifications.md`,
 - Disallowed-character stripping is a conservative ASCII allow-list. Roblox's text filter can still reject
   words, and only Roblox can check that.
 - Decal IDs can't be converted to Image IDs automatically. Paste Image IDs.
+- Bulk import pairs by name only. Textures need the style name somewhere in their file name.
+- Generated recolors are an average-color transfer, not a repaint. Very multi-colored textures (e.g.
+  dyed tips) shift as a whole. Use Custom palettes or paint those by hand.
+- Clipping uses mesh vertices against a slightly shrunken head box, so thin strands crossing the
+  forehead can count as "covers the face". Treat it as a prompt to look, not a verdict.

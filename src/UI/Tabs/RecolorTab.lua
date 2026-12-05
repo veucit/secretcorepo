@@ -9,6 +9,9 @@ local Colors = require(Root.Core.Colors)
 local Util = require(Root.Studio.Util)
 local Store = require(Root.Studio.Store)
 local Recolor = require(Root.Studio.Recolor)
+local Palettes = require(Root.Core.Palettes)
+local ImageOps = require(Root.Studio.ImageOps)
+local VariantGenerator = require(Root.Studio.VariantGenerator)
 local Theme = require(script.Parent.Parent.Theme)
 local C = require(script.Parent.Parent.Components)
 
@@ -48,11 +51,262 @@ function RecolorTab.build(app, page)
 		end)
 	end, 26)
 
+	C.button(colorSec, "Check similarity of these textures", function()
+		local entries = Colors.parseList(s.colorsText)
+		if #entries < 2 then
+			app:status("Need at least two colors to compare.", "warn")
+			return
+		end
+		app:status("Reading textures…")
+		local verdicts, err = VariantGenerator.checkIds(entries, { warn = s.simWarn, block = s.simBlock })
+		if not verdicts then
+			app:status(tostring(err), "fail")
+			return
+		end
+		local lines, worst = {}, "pass"
+		for i, v in verdicts do
+			if v.level ~= "ok" then
+				table.insert(lines, entries[i].name .. ": " .. v.reason)
+				worst = if v.level == "block" or worst == "fail" then "fail" else "warn"
+			end
+		end
+		parseLabel.Text = if #lines == 0 then "All colors are distinct enough." else table.concat(lines, "\n")
+		Theme.bind(parseLabel, { TextColor3 = if worst == "pass" then "Pass" elseif worst == "warn" then "Warn" else "Fail" })
+		app:status(if #lines == 0 then "Similarity OK" else #lines .. " color(s) too similar", worst)
+	end)
+
+	-- Generate variants ---------------------------------------------------------------------------
+	local genSec = C.section(
+		page,
+		"Generate colors from one texture",
+		"Recolors ONE base texture inside Studio (EditableImage), names each color, checks they're distinct, then uploads them as Image assets and adds them to the list above."
+	)
+	C.field(genSec, "Base texture", function(h)
+		return C.textbox(h, {
+			text = s.baseTexture,
+			placeholder = "rbxassetid://… (Image ID)",
+			onChanged = function(t)
+				s.baseTexture = Colors.normalizeAssetId(t) or t
+				app:changed()
+			end,
+		})
+	end)
+	C.button(genSec, "Use the master's texture as base", function()
+		local m = app:master()
+		local handle = m and m:FindFirstChild("Handle")
+		local id = handle and handle:IsA("MeshPart") and handle.TextureID or ""
+		if id == "" then
+			app:status("The master has no TextureID.", "warn")
+			return
+		end
+		s.baseTexture = id
+		app:changed()
+		app:reload()
+	end)
+	C.field(genSec, "Mode", function(h)
+		return C.segmented(h, {
+			{ value = "keepShading", label = "Keep shading" },
+			{ value = "colorize", label = "Colorize" },
+			{ value = "hueShift", label = "Hue shift" },
+		}, s.recolorMode, function(v)
+			s.recolorMode = v
+			app:changed()
+		end)
+	end, 26)
+	local paletteOptions = {}
+	for _, name in Palettes.Order do
+		table.insert(paletteOptions, { value = name, label = name })
+	end
+	C.field(genSec, "Palette", function(h)
+		return C.dropdown(h, paletteOptions, s.palette, function(v)
+			s.palette = v
+			app:changed()
+		end)
+	end)
+	C.textbox(genSec, {
+		text = s.customPalette,
+		multiline = true,
+		mono = true,
+		height = 56,
+		placeholder = "Custom palette: #2B1B17, Cherry Cola=#4A0E1A, #F8C8DC …",
+		onChanged = function(t)
+			s.customPalette = t
+			app:changed()
+		end,
+	})
+	local numRow = C.grid(genSec, 3)
+	for _, f in { { "recolorContrast", "Shading x" }, { "simWarn", "Warn ΔE <" }, { "simBlock", "Block ΔE <" } } do
+		local cell = C.new("Frame", { BackgroundTransparency = 1, Parent = numRow })
+		C.new("TextLabel", {
+			Text = f[2],
+			BackgroundTransparency = 1,
+			Size = UDim2.new(0.55, 0, 1, 0),
+			FontFace = Theme.Font,
+			TextSize = Theme.SmallText,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextColor3 = Theme.color("SubText"),
+			Parent = cell,
+		})
+		local box = C.textbox(cell, {
+			text = tostring(s[f[1]]),
+			onCommit = function(t)
+				local n = tonumber(t)
+				if n and n >= 0 then
+					s[f[1]] = n
+					app:changed()
+				end
+			end,
+		})
+		box.Position = UDim2.fromScale(0.55, 0)
+		box.Size = UDim2.new(0.45, 0, 1, 0)
+	end
+	C.field(genSec, "Upload as", function(h)
+		return C.segmented(h, { { value = "User", label = "Me" }, { value = "Group", label = "Group" } }, s.creatorType, function(v)
+			s.creatorType = v
+			app:changed()
+		end)
+	end, 26)
+	C.field(genSec, "Group ID", function(h)
+		return C.textbox(h, {
+			text = if s.groupId > 0 then tostring(s.groupId) else "",
+			placeholder = "Secret Co group ID (for Group uploads)",
+			onCommit = function(t)
+				s.groupId = tonumber(string.match(t, "%d+") or "") or 0
+				app:changed()
+			end,
+		})
+	end)
+
+	local grid = C.new("Frame", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Parent = genSec,
+	}, {
+		C.new("UIGridLayout", {
+			CellSize = UDim2.fromOffset(104, 140),
+			CellPadding = UDim2.fromOffset(6, 6),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}),
+	})
+	local previewImages = {}
+	local variants = nil
+	local includeWarned = true
+	local function clearPreview()
+		for _, img in previewImages do
+			pcall(function()
+				img:Destroy()
+			end)
+		end
+		table.clear(previewImages)
+		C.clear(grid)
+	end
+	local genRow = C.grid(genSec, 2)
+	C.button(genRow, "Preview colors", function()
+		if s.baseTexture == "" then
+			app:status("Set a base texture first.", "warn")
+			return
+		end
+		app:status("Reading base texture…")
+		VariantGenerator.clearCache()
+		local list, err = VariantGenerator.preview(s)
+		clearPreview()
+		if not list then
+			app:status(tostring(err), "fail")
+			return
+		end
+		variants = list
+		for _, v in list do
+			local cell = C.new("Frame", { BorderSizePixel = 0, Parent = grid }, { C.new("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+			Theme.bind(cell, { BackgroundColor3 = "InputFieldBackground" })
+			local img = C.new("ImageLabel", { BackgroundTransparency = 1, Size = UDim2.fromOffset(104, 96), ScaleType = Enum.ScaleType.Fit, Parent = cell })
+			local ed = ImageOps.show(img, v.preview)
+			if ed then
+				table.insert(previewImages, ed)
+			end
+			local key = if v.verdict.level == "ok" then "Pass" elseif v.verdict.level == "warn" then "Warn" else "Fail"
+			C.new("TextLabel", {
+				Text = v.name,
+				BackgroundTransparency = 1,
+				Position = UDim2.fromOffset(4, 96),
+				Size = UDim2.new(1, -8, 0, 18),
+				FontFace = Theme.FontMedium,
+				TextSize = 13,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				TextColor3 = Theme.color("MainText"),
+				Parent = cell,
+			})
+			C.new("TextLabel", {
+				Text = if v.verdict.level == "ok" then string.format("✓ ΔE %.0f", v.verdict.delta) else v.verdict.reason,
+				BackgroundTransparency = 1,
+				Position = UDim2.fromOffset(4, 114),
+				Size = UDim2.new(1, -8, 0, 24),
+				FontFace = Theme.Font,
+				TextSize = 11,
+				TextWrapped = true,
+				TextColor3 = Theme.color(key),
+				Parent = cell,
+			})
+		end
+		local w, b = require(Root.Core.Similarity).counts(list)
+		app:status(`{#list} preview(s): {b} blocked, {w} close`, if b > 0 then "fail" elseif w > 0 then "warn" else "pass")
+	end)
+	C.button(genRow, "Create & upload", function()
+		if not variants then
+			app:status("Preview first so you can see what will be uploaded.", "warn")
+			return
+		end
+		local entries, errors = VariantGenerator.create(s, variants, {
+			includeWarned = includeWarned,
+			onProgress = function(msg)
+				app:status(msg)
+			end,
+		})
+		for _, e in errors do
+			warn("[Secret Co UGC] " .. e)
+		end
+		if #entries == 0 then
+			app:status("Nothing uploaded" .. (if #errors > 0 then " - " .. errors[1] else ""), "fail")
+			return
+		end
+		-- Same-named colors already in the list are replaced by the new uploads (the old image
+		-- assets are untouched; only the list line changes).
+		local newNames = {}
+		for _, e in entries do
+			newNames[string.lower(e.name)] = true
+		end
+		local keep, replaced = {}, 0
+		for _, e in Colors.parseList(s.colorsText) do
+			if newNames[string.lower(e.name)] then
+				replaced += 1
+			elseif not string.find(e.colorMap, "rbxassetid://0$") then
+				table.insert(keep, e)
+			end
+		end
+		for _, e in entries do
+			table.insert(keep, { name = e.name, colorMap = e.colorMap })
+		end
+		s.colorsText = Colors.toText(keep)
+		app:changed()
+		app:status(
+			`Uploaded {#entries} texture(s) and added them to the color list`
+				.. (if replaced > 0 then ` (replaced {replaced} same-named line(s))` else "")
+				.. (if #errors > 0 then ` ({#errors} skipped, see Output)` else "")
+				.. " - click Generate / update recolors.",
+			"pass"
+		)
+		app:reload()
+	end, { primary = true })
+	C.checkbox(genSec, "Also upload colors flagged as 'close' (blocked ones are never uploaded)", includeWarned, function(v)
+		includeWarned = v
+	end)
+	C.label(genSec, "Uploads create real Image assets (can't be undone) and go through moderation before they show. Nothing is published as an avatar item.", { dim = true, small = true })
+
 	-- Text ----------------------------------------------------------------------------------------
 	local textSec = C.section(
 		page,
 		"Names & descriptions",
-		"Tokens: {Style} {Color} {Group} {Type} {Index} {Count} {Keywords} {Price}. Item tags are gone, so put search words in the title and description."
+		"Tokens: {Style} {Color} {Group} {Type} {Index} {Count} {Keywords} {AllKeywords} {Price}. Item tags are gone, so put search words in the title and description."
 	)
 	C.field(textSec, "Name template", function(h)
 		return C.textbox(h, {
@@ -86,6 +340,21 @@ function RecolorTab.build(app, page)
 			end,
 		})
 	end)
+	C.field(textSec, "Keywords each", function(h)
+		return C.textbox(h, {
+			text = tostring(s.keywordsPerItem),
+			width = 60,
+			onCommit = function(t)
+				local n = tonumber(t)
+				if n and n >= 0 then
+					s.keywordsPerItem = math.floor(n)
+					app:changed()
+					tab.refreshPreview()
+				end
+			end,
+		})
+	end)
+	C.label(textSec, "Each recolor gets a rotating set of that many keywords (0 = all), and descriptions rotate through templates separated by a line with ---.", { dim = true, small = true })
 	C.field(textSec, "Group", function(h)
 		return C.textbox(h, {
 			text = s.group,

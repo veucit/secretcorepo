@@ -12,6 +12,8 @@ local specs = {
 	{ name = "Colors", fn = require("./Colors.spec") },
 	{ name = "Validation", fn = require("./Validation.spec") },
 	{ name = "Checklist+Presets+Thumbnail", fn = require("./Checklist.spec") },
+	{ name = "ColorMath+Names+Palettes+Similarity", fn = require("./ColorMath.spec") },
+	{ name = "Automation", fn = require("./Automation.spec") },
 }
 
 local ok = TestEZLite.run(specs)

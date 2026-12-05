@@ -23,3 +23,5 @@ globals:
   Font: { any: true }
   Content: { any: true }
   DockWidgetPluginGuiInfo: { any: true }
+  ColorSequence: { any: true }
+  buffer: { any: true }

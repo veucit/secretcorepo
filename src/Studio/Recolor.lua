@@ -8,6 +8,7 @@
 local Core = script.Parent.Parent.Core
 local Constants = require(Core.Constants)
 local Template = require(Core.Template)
+local Describer = require(Core.Describer)
 local Bounds = require(Core.Bounds)
 local Util = require(script.Parent.Util)
 local Store = require(script.Parent.Store)
@@ -36,8 +37,16 @@ end
 function Recolor.texts(settings, colorName: string, index: number, count: number, limits)
 	local tokens = Recolor.tokens(settings, colorName, index, count)
 	local nameRes = Template.fitName(settings.nameTemplate, tokens, limits.MaxNameLength)
-	local rendered = Template.render(settings.descriptionTemplate, tokens)
-	local desc, cut = Template.sanitizeDescription(rendered, limits.MaxDescriptionLength)
+	local pool = Describer.parsePool(settings.keywords or "")
+	local perItem = settings.keywordsPerItem or 4
+	local desc, cut = Describer.build({
+		templates = Describer.splitTemplates(settings.descriptionTemplate),
+		pool = pool,
+		perItem = if perItem > 0 then perItem else #pool,
+		index = index,
+		tokens = tokens,
+		maxLength = limits.MaxDescriptionLength,
+	})
 	return nameRes, desc, cut
 end
 
@@ -71,13 +80,16 @@ end
 
 export type Report = { created: number, updated: number, skipped: { string }, warnings: { string } }
 
-function Recolor.generate(settings, entries, limits): Report
+function Recolor.generate(settings, entries, limits, batchId: string?): Report
 	local report: Report = { created = 0, updated = 0, skipped = {}, warnings = {} }
 	local master = Store.getMaster(settings.style)
 	if not master then
 		error("No master accessory for style '" .. settings.style .. "'. Convert one on the Setup tab first.")
 	end
 	local styleFolder = Store.getStyleFolder(settings.style, true) :: Folder
+	if batchId then
+		Store.setMeta(styleFolder, "Batch", batchId)
+	end
 	local origin = stagingOrigin(styleFolder)
 	local box = Fitter.itemBox(master, settings.attachment)
 	local spacing = if box then math.max(2.5, Bounds.size(box).x + 1.5) else 4
@@ -136,6 +148,9 @@ function Recolor.generate(settings, entries, limits): Report
 		Store.setMeta(w, "Description", desc)
 		Store.setMeta(w, "Index", i)
 		Store.setMeta(w, "ColorMap", entry.colorMap)
+		if batchId then
+			Store.setMeta(w, "Batch", batchId)
+		end
 		if Store.getMeta(w, "Price") == nil then
 			Store.setMeta(w, "Price", settings.price)
 		end

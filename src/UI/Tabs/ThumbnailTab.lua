@@ -11,8 +11,19 @@ local Util = require(Root.Studio.Util)
 local Store = require(Root.Studio.Store)
 local Thumbnail = require(Root.Studio.Thumbnail)
 local C = require(script.Parent.Parent.Components)
+local ContactSheet = require(script.Parent.Parent.ContactSheet)
 
 local ThumbnailTab = {}
+
+local function styleEntries(style: string)
+	local out = {}
+	for _, e in Store.listItems() do
+		if e.style == style and e.accessory then
+			table.insert(out, { accessory = e.accessory, label = e.color })
+		end
+	end
+	return out
+end
 
 local function styleAccessories(style: string): { Accessory }
 	local out = {}
@@ -134,6 +145,61 @@ function ThumbnailTab.build(app, page)
 		"Check one result via Save to Roblox's Asset Configuration preview before uploading the batch - a thumbnail can't be changed after upload.",
 		{ dim = true, small = true }
 	)
+
+	-- Contact sheet & showcase --------------------------------------------------------------------
+	local sheetSec = C.section(
+		page,
+		"Contact sheet & showcase",
+		"Every recolor through the same camera, side by side - check consistency at a glance, or open the Showcase window and screenshot it for X / TikTok."
+	)
+	local sheet = C.new("Frame", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Parent = sheetSec,
+	})
+	local layout = "Grid"
+	C.field(sheetSec, "Showcase title", function(h)
+		return C.textbox(h, {
+			text = s.showcaseTitle,
+			placeholder = "Defaults to the style name",
+			onChanged = function(t)
+				s.showcaseTitle = t
+				app:changed()
+			end,
+		})
+	end)
+	C.field(sheetSec, "Layout", function(h)
+		return C.segmented(h, { { value = "Grid", label = "Grid" }, { value = "Hero", label = "Hero + strip" } }, layout, function(v)
+			layout = v
+		end)
+	end, 26)
+	local sheetRow = C.grid(sheetSec, 2)
+	C.button(sheetRow, "Render contact sheet", function()
+		local entries = styleEntries(s.style)
+		if #entries == 0 then
+			app:status("No recolors in this style yet.", "warn")
+			return
+		end
+		ContactSheet.fill(sheet, entries, s.attachment, s.thumbnail, 96)
+		app:status(`Contact sheet: {#entries} item(s)`, "pass")
+	end)
+	C.button(sheetRow, "Open showcase window", function()
+		local entries = styleEntries(s.style)
+		if #entries == 0 then
+			app:status("No recolors in this style yet.", "warn")
+			return
+		end
+		local title = if s.showcaseTitle ~= "" then s.showcaseTitle else s.style
+		ContactSheet.openShowcase(app.plugin, entries, s.attachment, s.thumbnail, {
+			title = title,
+			subtitle = `{#entries} color{if #entries == 1 then "" else "s"} • {s.price} Robux`,
+			footer = "Secret Co",
+			layout = layout,
+		})
+		app:status("Showcase open - resize it, then screenshot (Win+Shift+S).", "pass")
+	end, { primary = true })
+	C.label(sheetSec, "Previews use each item's thumbnail camera when it has one; Studio lighting in ViewportFrames is simpler than the real thumbnail renderer.", { dim = true, small = true })
 
 	function tab.refresh()
 		fillBoxes()

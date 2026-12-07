@@ -24,7 +24,7 @@ DEFAULT_RECIPE = {
     # In Roblox's order (create.roblox.com > Upload and publish): Content Type / Submit As first, then the
     # asset type (that starts Roblox's validation), and only after validation Title, Description, Creator.
     "fields": [
-        {"choose": ["Content Type", "Submit As"], "option": ["Avatar Item", "Avatar Asset"], "optional": True},
+        {"choose": ["Content Type", "Submit As"], "option": ["Avatar Item", "Avatar Asset"], "optional": True, "radio": True},
         {"choose": ["Asset Type", "Asset Category", "Category", "Accessory Type", "Subcategory", "Item Type", "Avatar Item Type"],
          "option": ["{category}", "{category} Accessory", "{category} Accessories"]},
         {"wait": "validation"},
@@ -34,7 +34,7 @@ DEFAULT_RECIPE = {
     ],
     # Any of these means "this is the upload form" (the Title box only appears after validation).
     "form_markers": {"edit": ["Title"], "combo": ["Content Type", "Submit As", "Asset Type", "Asset Category"]},
-    "validation_ok_text": ["validation successful", "validation passed", "passed validation"],
+    "validation_ok_text": ["validation succeeded", "validation successful", "validation passed", "passed validation"],
     "validation_timeout_s": 90,
     "submit": ["Submit", "Save", "Upload", "Create"],
     "confirm": ["Confirm", "Buy", "Pay", "Purchase", "Submit", "OK", "Yes"],
@@ -637,6 +637,212 @@ def _blind(ctl, w, r=None):
     return len(useful) < 3
 
 
+# --- filling a window Windows can't see into, by reading the screen ----------------------------
+
+def _cy(rect):
+    return (rect[1] + rect[3]) / 2
+
+
+def _cx(rect):
+    return (rect[0] + rect[2]) / 2
+
+
+def _is(text, want):
+    return _ocr_key(text).rstrip(".…:*") == _ocr_key(want).rstrip(".…:*")
+
+
+class _Screen:
+    """What the upload window (and any list it opened) shows, read off the screen."""
+
+    def __init__(self, ctl, dlg):
+        self.ctl, self.dlg = ctl, dlg
+        self.base = {w["id"] for w in ctl.d.studio_windows()}
+
+    def read(self):
+        lines = list(self.ctl.d.ocr(self.dlg["rect"]) or [])
+        for w in _new_popups(self.ctl, self.base):  # a dropdown list may be its own window
+            lines += list(self.ctl.d.ocr(w["rect"]) or [])
+        return lines
+
+    def label(self, lines, names):
+        for name in names:
+            for text, rect in lines:
+                if _is(text, name):
+                    return rect
+        return None
+
+    @staticmethod
+    def row(lines, lab):
+        """Text on the label's row, right of it (the value its box or dropdown shows)."""
+        return sorted([(t, rc) for t, rc in lines if abs(_cy(rc) - _cy(lab)) <= 12 and rc[0] > lab[2] - 2],
+                      key=lambda x: x[1][0])
+
+    def box_point(self, lab):
+        d = self.dlg["rect"]
+        x = max(lab[2] + 60, d[0] + int(0.62 * (d[2] - d[0])))
+        return int(min(x, d[2] - 40)), int(_cy(lab))
+
+
+def _fill_by_screen(ctl, r, dlg, item, note, at, submit, steps):
+    """Fill the upload window by reading it off the screen (Studio draws it itself, so Windows can't
+    see its boxes): Content Type, Asset Category (+ Roblox's check), Creator, Title, Description.
+    Never touches the fee button or the data-sharing switch; Noah checks the form and clicks."""
+    note("Windows can't see inside the upload window: filling it by reading the screen")
+    sc = _Screen(ctl, dlg)
+    ctl._bring_front(dlg)
+    baseline = {_ocr_key(t) for t, _ in sc.read()}
+    for f in r["fields"]:
+        ctl._guard(wait=True)
+        if ctl.paused:
+            raise FillError("fill", "Noah paused remote control.", detail="paused")
+        if "wait" in f:
+            at("check")
+            _wait_validation_screen(ctl, r, sc, note, baseline)
+            at("fill")
+        elif "choose" in f:
+            options = f["option"] if isinstance(f["option"], list) else [f["option"]]
+            wants = []
+            for o in options:
+                w = _fmt(o, item).strip()
+                if w and w not in wants:
+                    wants.append(w)
+            for w in wants:
+                if ctl.policy.blocked_click([(w, "ListItem")], ctl.mode):
+                    raise FillError("fill", f"\"{w}\" isn't something I'm allowed to choose.")
+            if f.get("radio"):
+                _radio_screen(ctl, sc, f, wants, note)
+            else:
+                _choose_screen(ctl, sc, f, wants, note)
+        elif "set" in f:
+            want = _fmt(f["value"], item)
+            if not want.strip():
+                note(f"no {f['set'][0].lower()} for this item: left as it is")
+                continue
+            _type_screen(ctl, sc, f, want, note)
+    # final check of what the form shows
+    lines = sc.read()
+    shown = [t for t, _ in lines]
+    at("check")
+    problems = [t for t in shown if any(k in t.lower() for k in r["error_text"]) and _ocr_key(t) not in baseline]
+    if problems:
+        raise FillError("check", "Roblox's upload window shows a problem.", detail="validation_failed", texts=problems[:10])
+    if submit:
+        raise FillError("submit", "The form is filled, but on this window (which Windows can't see into) Noah clicks the "
+                                  "Robux button himself, even in Full Access.", detail="submit_by_hand", window=dlg["id"])
+    msg = (f"\"{item['title']}\" is filled in the upload window (read off the screen). Noah: check Hair, Secret Co, "
+           "the title and description, then click the Robux button yourself.")
+    note(msg)
+    return {"ok": True, "stage": "filled", "message": msg, "window": dlg["id"], "steps": steps,
+            "ocr": _ocr_lines(ctl, dlg)}
+
+
+def _radio_screen(ctl, sc, f, wants, note):
+    lines = sc.read()
+    for w in wants:
+        hit = next((rc for t, rc in lines if _is(t, w)), None)
+        if hit:
+            ctl._click_screen(int(_cx(hit)), int(_cy(hit)), "left", False, sc.dlg)
+            ctl.sleep(0.8)
+            note(f"{f['choose'][0]}: picked \"{w}\"")
+            return
+    if not f.get("optional"):
+        raise FillError("fill", f"I can't see \"{wants[0]}\" for {f['choose'][0]} in the upload window.", detail="no_option")
+    note(f"{f['choose'][0]}: no \"{wants[0]}\" option on screen (left as it is)")
+
+
+def _choose_screen(ctl, sc, f, wants, note, max_scrolls=12):
+    """Open the dropdown next to its label, scroll its list until the option shows, click it, and
+    check the dropdown now shows it. Only an exact match counts (several groups start "Secret")."""
+    name = f["choose"][0]
+    lines = sc.read()
+    lab = sc.label(lines, f["choose"])
+    if not lab:
+        if f.get("optional"):
+            note(f"no {name} on the form (left as it is)")
+            return
+        raise FillError("fill", f"I can't find \"{name}\" in the upload window (read off the screen).", detail="no_box",
+                        ocr=_ocr_lines(ctl, sc.dlg))
+    row = sc.row(lines, lab)
+    if row and any(_is(row[0][0], w) for w in wants):
+        note(f"{name} already shows \"{row[0][0]}\"")
+        return
+    drop = row[0][1] if row else None
+    px, py = (int(_cx(drop)), int(_cy(drop))) if drop else sc.box_point(lab)
+    ctl._click_screen(px, py, "left", False, sc.dlg)
+    ctl.sleep(0.8)
+    last = None
+    for _ in range(max_scrolls + 1):
+        lines = sc.read()
+        for w in wants:
+            hit = next((rc for t, rc in lines if _is(t, w) and abs(_cy(rc) - _cy(lab)) > 12), None)
+            if hit:
+                ctl._click_screen(int(_cx(hit)), int(_cy(hit)), "left", False, sc.dlg)
+                ctl.sleep(0.8)
+                after = sc.row(sc.read(), sc.label(sc.read(), f["choose"]) or lab)
+                if after and _is(after[0][0], w):
+                    note(f"{name}: chose \"{w}\" (checked on screen)")
+                    return
+                raise FillError("fill", f"I clicked \"{w}\" in the {name} list, but the {name} box shows "
+                                        f"\"{after[0][0] if after else '(nothing)'}\".", detail="not_chosen")
+        # the open list: text below the dropdown, roughly in line with it
+        listed = [(t, rc) for t, rc in lines if _cy(rc) > py + 8 and abs(_cx(rc) - px) < 260]
+        sig = tuple(t for t, _ in listed)
+        if not listed or sig == last:
+            break  # no list, or scrolling doesn't change it: the end of the list
+        last = sig
+        lx = int(sum(_cx(rc) for _, rc in listed) / len(listed))
+        ly = int(sum(_cy(rc) for _, rc in listed) / len(listed))
+        ctl.d.scroll(lx, ly, -3)
+        ctl.sleep(0.5)
+    _escape(ctl, sc.dlg)  # close the list without choosing
+    raise FillError("fill", f"I opened the {name} list but couldn't find \"{wants[0]}\" in it.", detail="no_option",
+                    seen=list(dict.fromkeys(t for t, _ in (sc.read() or [])))[:60])
+
+
+def _type_screen(ctl, sc, f, want, note):
+    name = f["set"][0]
+    lines = sc.read()
+    lab = sc.label(lines, f["set"])
+    if not lab:
+        if f.get("optional"):
+            return
+        raise FillError("fill", f"I can't find the {name} box in the upload window (read off the screen).", detail="no_box")
+    row = sc.row(lines, lab)
+    if row and _ocr_key(row[0][0]).startswith(_ocr_key(want)[:40]):
+        note(f"{name} already says \"{want[:40]}\"")
+        return
+    px, py = (int(_cx(row[0][1])), int(_cy(row[0][1]))) if row else sc.box_point(lab)
+    ctl._click_screen(px, py, "left", False, sc.dlg)
+    ctl.sleep(0.3)
+    ctl.d.press("ctrl+a")
+    ctl.d.paste(want)
+    ctl.sleep(0.6)
+    lines = sc.read()
+    first = want.strip().splitlines()[0][:30]
+    if any(_ocr_key(first)[:12] in _ocr_key(t) for t, _ in lines):
+        note(f"{name} set (checked on screen)")
+    else:
+        note(f"{name} typed, but I can't read it back on screen - please check it")
+
+
+def _wait_validation_screen(ctl, r, sc, note, baseline):
+    t = _Timer(ctl)
+    while True:
+        shown = [x for x, _ in sc.read()]
+        new = [x for x in shown if _ocr_key(x) not in baseline]
+        bad = [x for x in new if any(k in x.lower() for k in r["error_text"])]
+        if bad:
+            raise FillError("check", "Roblox's upload check found problems.", detail="validation_failed", texts=bad[:10])
+        if any(k in x.lower() for x in shown for k in r["validation_ok_text"]):
+            note("Roblox's upload check passed (\"Validation Succeeded\")")
+            return
+        if t.elapsed() >= r["validation_timeout_s"]:
+            raise FillError("check", f"Roblox's upload check didn't finish in {r['validation_timeout_s']} s.", detail="validation_timeout")
+        if ctl.paused:
+            raise FillError("check", "Noah paused remote control.", detail="paused")
+        t.sleep(1.0)
+
+
 def _ocr_lines(ctl, w):
     try:
         found = ctl.d.ocr(w["rect"])
@@ -755,6 +961,10 @@ def run(ctl, title, submit=False):
             ctl._bring_front(dlg)
 
             at("fill")
+            if _blind(ctl, dlg, r) and hasattr(ctl.d, "ocr") and ctl.d.ocr(dlg["rect"]):
+                # Studio draws this window itself: Windows can't see its boxes, so fill it by reading
+                # the screen (same order, same checks)
+                return _fill_by_screen(ctl, r, dlg, item, note, at, submit, steps)
             if _blind(ctl, dlg, r):
                 raise FillError(
                     "fill",

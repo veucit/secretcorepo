@@ -391,6 +391,8 @@ def main(argv=None):
                 if it.get("uploaded") or it.get("done"):
                     status = "UPLOADED"
                 print(f"- {it.get('title')} [{status}]" + (f"  id={it['id']}" if it.get("id") else ""))
+                if it.get("description"):
+                    print("    description: " + it["description"].replace("\n", " / ")[:300])
                 for p in it.get("problems") or []:
                     print(f"    ! {p}")
         elif a.cmd == "fill-item":
@@ -405,6 +407,12 @@ def main(argv=None):
                 print("  problem: " + p)
             for t in r.get("texts") or []:
                 print("  studio says: " + t)
+            if r.get("ocr"):
+                print("  on screen (x, y in the window):")
+                for o in r["ocr"]:
+                    print(f"    {o['x']:>5},{o['y']:<5} {o['text']}")
+            for t in r.get("seen") or []:
+                print("  in the list: " + t)
             if a.shot:
                 wid = r.get("window") or conf.get("window")
                 if wid:

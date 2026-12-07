@@ -909,14 +909,129 @@ class FillItemTests(unittest.TestCase):
         self.assertNotIn(("mark_uploaded", ITEM["title"]), self.plugin_log)
         self.assertNotIn(ITEM["title"].lower(), self.c.done)
 
-    def test_unreadable_form_returns_screen_text(self):
+    def test_unreadable_form_without_its_labels_returns_screen_text(self):
         self.d.control_windows = set()  # Windows sees no boxes in the dialog
         self.d.ocr_pages = [[("Title", (520, 260, 560, 280)), ("Submit", (900, 740, 1000, 770))]]
         r = self.c.fill_item(ITEM["title"])
         self.assertFalse(r["ok"])
-        self.assertEqual(r["detail"], "form_not_readable")
+        self.assertEqual(r["detail"], "no_box")
         self.assertEqual(r["ocr"][0], {"text": "Title", "x": 40, "y": 70})
         self.assertEqual([a for a in self.d.actions if a[0] == "paste"], [])
+
+    # --- Claude Code's 5th report: "Asset Configuration" is drawn by Studio; fill it off the screen
+
+    def _asset_config(self):
+        d = self.d
+        d.control_windows = set()
+        d.window_els = []
+        cats = ["Body", "Head", "Shoes", "Avatar Animations", "Back Accessory", "Dress Skirt Accessory", "Eye Makeup",
+                "Face Accessory", "Face Makeup", "Front Accessory", "Hair", "Hat", "Neck Accessory"]
+        creators = ["Me", "Secret UGC Official", "Saturn Creation's", "Secret UGC Private Uploads", "Secret Enterprise",
+                    "Secret Corp", "Secret Co"]
+        f = self.form = {"title": "Vx Test Hair (Original)", "desc": "", "content": "Development Item",
+                         "cat": "Choose one", "creator": "Me", "open": None, "off": 0, "focus": None, "validated": False}
+
+        def lines(rect):
+            if rect != [500, 200, 1100, 800]:
+                return []
+            out = [("Title", (520, 230, 560, 250)), (f["title"], (700, 230, 900, 250)),
+                   ("Description", (520, 280, 620, 300)),
+                   ("Content Type", (520, 330, 640, 350)), ("Development Item", (700, 330, 820, 350)),
+                   ("Avatar Item", (850, 330, 950, 350)),
+                   ("Asset Category", (520, 380, 650, 400)), (f["cat"], (700, 380, 820, 400)),
+                   ("Cancel", (900, 760, 960, 780)), ("80", (1000, 760, 1030, 780))]
+            if f["desc"]:
+                out.append((f["desc"].splitlines()[0], (700, 280, 950, 300)))
+            if f["validated"]:
+                out.append(("Validation Succeeded", (850, 380, 1000, 400)))
+            if f["cat"] != "Choose one":
+                out += [("Creator", (520, 430, 600, 450)), (f["creator"], (700, 430, 820, 450))]
+            if f["open"]:
+                opts = (cats if f["content"] == "Avatar Item" else ["Model", "Decal"]) if f["open"] == "cat" else creators
+                base = 412 if f["open"] == "cat" else 462
+                for i, o in enumerate(opts[f["off"]:f["off"] + 5]):
+                    out.append((o, (700, base + 22 * i, 820, base + 22 * i + 16)))
+            return out
+        d.ocr = lines
+
+        def on_click(x, y, button):
+            if (x, y) == (105, 140):
+                d.wins.append({"id": DIALOG, "title": "Asset Configuration", "rect": [500, 200, 1100, 800]})
+                return
+            if f["open"]:
+                for o, rc in lines([500, 200, 1100, 800]):
+                    if rc[1] >= 410 and (x, y) == ((rc[0] + rc[2]) // 2, (rc[1] + rc[3]) // 2):
+                        if f["open"] == "cat":
+                            f["cat"], f["validated"] = o, (o == "Hair")
+                        else:
+                            f["creator"] = o
+                f["open"], f["off"] = None, 0
+                return
+            if (x, y) == (900, 340):
+                f["content"], f["cat"] = "Avatar Item", "Choose one"
+            elif (x, y) == (760, 390):
+                f["open"] = "cat"
+            elif (x, y) == (760, 440):
+                f["open"] = "creator"
+            elif y == 240:
+                f["focus"] = "title"
+            elif y == 290:
+                f["focus"] = "desc"
+        d.on_click = on_click
+
+        def scroll(x, y, clicks):
+            d.actions.append(("scroll", x, y, clicks))
+            n = len(cats) if f["open"] == "cat" else len(creators)
+            f["off"] = max(0, min(n - 5, f["off"] - clicks))
+        d.scroll = scroll
+
+        def paste(text):
+            d.actions.append(("paste", text))
+            if f["focus"] == "title":
+                f["title"] = text
+            elif f["focus"] == "desc":
+                f["desc"] = text
+        d.paste = paste
+        self.b.items[0]["title"] = "Vx Test Hair (Original)"
+        return f
+
+    def test_asset_configuration_filled_off_the_screen(self):
+        f = self._asset_config()
+        r = self.c.fill_item("Vx Test Hair (Original)")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((f["content"], f["cat"], f["creator"]), ("Avatar Item", "Hair", "Secret Co"))
+        self.assertEqual(f["desc"], ITEM["description"])
+        self.assertEqual(f["title"], "Vx Test Hair (Original)")  # already right: not retyped
+        self.assertNotIn(("paste", "Vx Test Hair (Original)"), self.d.actions)
+        self.assertTrue(any(a[0] == "scroll" for a in self.d.actions))  # Hair and Secret Co needed scrolling
+        self.assertTrue(any("Validation Succeeded" in st for st in r["steps"]), r["steps"])
+        fee = [c for c in clicks(self.d) if c[1] >= 900 and c[2] >= 760]
+        self.assertEqual(fee, [])  # never the Robux button (or Cancel)
+        self.assertIn("click the Robux button yourself", r["message"])
+
+    def test_look_alike_groups_are_never_chosen(self):
+        f = self._asset_config()
+        self.c.fill_recipe = None
+        orig = self.b.items[0]
+        orig["creator"] = "Secret Co"
+        # "Secret Co" isn't in this account's list: only look-alikes
+        r_lines = self.d.ocr
+
+        def no_secret_co(rect):
+            return [(t, rc) for t, rc in r_lines(rect) if t != "Secret Co"]
+        self.d.ocr = no_secret_co
+        r = self.c.fill_item("Vx Test Hair (Original)")
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["detail"], "no_option")
+        self.assertEqual(f["creator"], "Me")  # nothing else was picked
+
+    def test_submit_is_left_to_noah_on_a_screen_filled_form(self):
+        self._asset_config()
+        self.c.enable_full("FULL ACCESS", 60)
+        r = self.c.fill_item("Vx Test Hair (Original)", submit=True)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["detail"], "submit_by_hand")
+        self.assertEqual([c for c in clicks(self.d) if c[1] >= 900 and c[2] >= 760], [])
 
     def test_hint_text_on_the_form_is_not_an_error(self):
         self.d.window_els = [{"type": "Text", "name": "Description must not exceed 1000 characters"}]

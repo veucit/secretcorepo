@@ -1065,6 +1065,53 @@ class FillItemTests(unittest.TestCase):
         self.assertNotIn(("key", "escape"), self.d.actions)
         self.assertNotIn(("key", "apps"), self.d.actions)
 
+    def test_explorer_rows_invisible_to_windows_reads_the_screen(self):
+        # Claude Code's 2nd report: Windows can't see the Explorer's rows at all; the only elements
+        # named after the item are the Properties panel's Name and Parent values. Those must never
+        # be clicked; the Explorer row is found by reading the screen and checked with the plugin.
+        self._two_rows()
+        d = self.d
+        d.explorer_rows = lambda name: []
+        d.selected_row = None
+        props = [[1800, 634, 1900, 654], [1800, 656, 1900, 676]]  # Name / Parent values
+        d.named_elements = lambda name: props if name == ITEM["title"] else []
+        d.ocr = lambda rect: [
+            ("Explorer", (1700, 150, 1760, 166)),
+            ("SecretCo UGC", (1720, 300, 1830, 316)),
+            (ITEM["title"], (1735, 322, 1900, 338)),           # the folder
+            (ITEM["title"].replace("(", "( "), (1750, 344, 1910, 360)),  # the Accessory (OCR adds a space)
+            ("Handle", (1765, 366, 1820, 382)),
+            ("Name", (1700, 636, 1740, 652)), (ITEM["title"], (1800, 636, 1900, 652)),
+            ("Parent", (1700, 658, 1750, 674)), (ITEM["title"], (1800, 658, 1900, 674)),
+        ]
+        base = d.on_click
+
+        def on_click(x, y, button):
+            self.assertLess(y, 600, "clicked the Properties panel")
+            if (x, y) == ((1735 + 1900) // 2, (320 + 340) // 2):
+                self.plugin.selected = "folder"
+            elif (x, y) == ((1750 + 1910) // 2, (342 + 362) // 2):
+                self.plugin.selected = "item-7"
+            elif (x, y) == (105, 140):
+                self.assertEqual(self.plugin.selected, "item-7")
+            base(x, y, button)
+        d.on_click = on_click
+        r = self.c.fill_item(ITEM["title"])
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(any("read off the screen" in st for st in r["steps"]), r["steps"])
+        lefts = [c for c in clicks(d) if c[3] == "left" and c[2] < 600]
+        self.assertEqual(lefts[0][1:3], ((1750 + 1910) // 2, (342 + 362) // 2))  # deeper row first: the Accessory
+
+    def test_no_explorer_rows_and_no_ocr_says_so(self):
+        self._two_rows()
+        self.d.explorer_rows = lambda name: []
+        self.d.ocr = lambda rect: None
+        r = self.c.fill_item(ITEM["title"])
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["detail"], "no_row")
+        self.assertIn("can't read the screen", r["message"])
+        self.assertEqual([c for c in clicks(self.d) if c[3] == "right"], [])
+
     def test_same_name_rows_wrong_one_first_then_right(self):
         self._two_rows()
         self.b.items[0]["path"] = []  # no path help: still verifies each row

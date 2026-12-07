@@ -159,14 +159,51 @@ class WindowsDriver:
         return bool(fg) and self._is_studio(win32gui.GetAncestor(fg, GA_ROOT) or fg)
 
     def focus(self, window_id):
+        """Bring a window to the front. Windows refuses SetForegroundWindow from a program that isn't
+        in front (here: Studio Control, while Claude Code's window is), so try the usual ways in turn."""
         try:
             if win32gui.IsIconic(window_id):
                 win32gui.ShowWindow(window_id, win32con.SW_RESTORE)
-            HwndWrapper(window_id).set_focus()
-            time.sleep(0.2)
-            return self.foreground_id() == window_id
         except Exception:  # noqa: BLE001
-            return False
+            pass
+        for how in (self._focus_plain, self._focus_attached, self._focus_after_alt):
+            try:
+                how(window_id)
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(0.2)
+            if self.foreground_id() == window_id:
+                return True
+        return False
+
+    @staticmethod
+    def _focus_plain(hwnd):
+        HwndWrapper(hwnd).set_focus()
+
+    @staticmethod
+    def _focus_attached(hwnd):
+        # share input with the window in front for a moment: then Windows lets us hand over focus
+        u = ctypes.windll.user32
+        fg = u.GetForegroundWindow()
+        me = ctypes.windll.kernel32.GetCurrentThreadId()
+        other = u.GetWindowThreadProcessId(fg, None) if fg else 0
+        attached = bool(other and other != me and u.AttachThreadInput(me, other, True))
+        try:
+            u.BringWindowToTop(hwnd)
+            u.SetForegroundWindow(hwnd)
+        finally:
+            if attached:
+                u.AttachThreadInput(me, other, False)
+
+    @staticmethod
+    def _focus_after_alt(hwnd):
+        # a key press from this program counts as "the user's last input", which unlocks focus.
+        # Alt down/up alone does nothing in the window in front.
+        u = ctypes.windll.user32
+        VK_MENU, KEYUP = 0x12, 0x0002
+        u.keybd_event(VK_MENU, 0, 0, 0)
+        u.keybd_event(VK_MENU, 0, KEYUP, 0)
+        u.SetForegroundWindow(hwnd)
 
     def popup_texts(self):
         """Titles of all Studio windows, plus the text inside the smaller ones (pop-ups).
@@ -389,17 +426,15 @@ class WindowsDriver:
         try:
             for pane in win.descendants(title="Explorer"):
                 if pane.element_info.control_type in self._PANE_TYPES:
-                    trees += list(pane.descendants(control_type="Tree"))
+                    for t in pane.descendants(control_type="Tree"):
+                        names = [(t.element_info.name or "").strip().lower()] + self._ancestor_names(t.element_info, 12)
+                        if not any(n.startswith("properties") for n in names):
+                            trees.append(t)
         except Exception:  # noqa: BLE001
             trees = []
-        if not trees:  # couldn't find the pane by name: every tree that isn't inside Properties
-            try:
-                for t in win.descendants(control_type="Tree"):
-                    names = [(t.element_info.name or "").strip().lower()] + self._ancestor_names(t.element_info, 8)
-                    if not any(n.startswith("properties") for n in names):
-                        trees.append(t)
-            except Exception:  # noqa: BLE001
-                return []
+        # No guessing when the Explorer pane isn't found: Studio's newer Explorer doesn't show its
+        # rows to Windows at all, and the Properties panel's Name / Parent rows carry the item's
+        # name - those must never be taken for the item. fill-item then reads the screen instead.
         out, seen = [], set()
         for t in trees:
             k = t.element_info.runtime_id
@@ -489,10 +524,13 @@ class WindowsDriver:
                 if not found:  # different capitals / spaces: compare ourselves
                     found = [i for i in tree.descendants(control_type="TreeItem")
                              if (i.element_info.name or "").strip().lower() == want]
+                labels = self._property_labels(tree) if found else []
                 for item in found:
                     try:
                         rect = self._visible_in(item, tr)
                         if not rect:
+                            continue
+                        if self._beside_label(rect, labels):  # a Properties value ("Name: <title>")
                             continue
                         anc, cur = [], item.element_info.parent
                         while cur is not None and cur.control_type == "TreeItem" and len(anc) < 30:
@@ -501,6 +539,41 @@ class WindowsDriver:
                         out.append({"rect": rect, "ancestors": anc})
                     except Exception:  # noqa: BLE001
                         continue
+        except Exception:  # noqa: BLE001
+            return out
+        return out
+
+    PROPERTY_LABELS = ("Name", "Parent")
+
+    def _property_labels(self, root):
+        out = []
+        for lb in self.PROPERTY_LABELS:
+            try:
+                for el in root.descendants(control_type="TreeItem", title=lb):
+                    r = el.rectangle()
+                    out.append([r.left, r.top, r.right, r.bottom])
+            except Exception:  # noqa: BLE001
+                continue
+        return out
+
+    @staticmethod
+    def _beside_label(rect, labels):
+        cy = (rect[1] + rect[3]) / 2
+        return any(abs(cy - (lb[1] + lb[3]) / 2) <= 8 and lb[2] <= rect[0] + 4 and rect[0] - lb[2] < 400 for lb in labels)
+
+    def named_elements(self, name):
+        """Screen rects of every element in Studio's main window with exactly this name (the
+        Properties panel's rows, the plugin's own text...): reading the screen must skip these."""
+        main = self._main_window()
+        out = []
+        if not main:
+            return out
+        try:
+            win = self.desk.window(handle=main["id"])
+            for el in win.descendants(title=name):
+                r = el.rectangle()
+                if r.width() > 0 and r.height() > 0:
+                    out.append([r.left, r.top, r.right, r.bottom])
         except Exception:  # noqa: BLE001
             return out
         return out

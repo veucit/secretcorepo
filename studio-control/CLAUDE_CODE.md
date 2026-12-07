@@ -41,6 +41,8 @@ For each item:
 4. **If `fill-item` says STOPPED**, the message starts with the step it stopped at (for example
    "Stopped at step 3/6 open Save to Roblox: ..."). Tell Noah that message word for word. Don't
    keep retrying: it already retries the open step itself.
+   - If the detail is `no_row`, ask Noah to make sure Studio's Explorer panel is open and big
+     enough to show the item's row, then try once more.
    - If the item **Needs fix**, tell Noah the problems. Don't try to fix the 3D model yourself.
    - If the stage is `form_not_readable`: Windows can't read the upload form, so the result lists
      the words it read off the screen with their x/y. You can fill the form by hand. Use `click X Y`

@@ -181,12 +181,20 @@ def _pick_row(ctl, item, note):
         return None, ("no_selection", "nothing is selected in Studio's Explorer (turn on the plugin's AI helper mode, or select the item)")
 
     rows = ctl.d.explorer_rows(item["title"]) if hasattr(ctl.d, "explorer_rows") else []
+    how = "Explorer row"
     if not rows:
         sel = ctl.d.explorer_selected()  # Windows sees a highlighted row in the Explorer pane
         if sel and b.command("is_selected", item["title"], item=item["id"]).get("ok"):
             return sel, None
+        # Studio's newer Explorer doesn't show its rows to Windows: read them off the screen
+        rows = _screen_rows(ctl, item, note)
+        how = "Explorer row (read off the screen)"
+        if rows is None:
+            return None, ("no_row", "Windows can't see Studio's Explorer rows and can't read the screen here "
+                                    "(Windows text recognition isn't available), so I can't find the item's row")
+    if not rows:
         return None, ("no_row", f"I can't see a row called \"{item['title']}\" in the Explorer pane "
-                                "(is the Explorer open and the item scrolled into view?)")
+                                "(is the Explorer open, and the item scrolled into view?)")
     # Click each same-named Explorer row (e.g. the item's folder and the Accessory) until the plugin
     # confirms Studio has exactly this Accessory selected. The selection is cleared first, so a click
     # that lands somewhere else (like the Properties panel) can't look like a match.
@@ -200,7 +208,7 @@ def _pick_row(ctl, item, note):
         ctl.sleep(0.3)
         res = b.command("is_selected", item["title"], item=item["id"])
         if res.get("ok"):
-            note(f"selected the right Explorer row (y={(rr[1] + rr[3]) // 2}, checked with the plugin)")
+            note(f"selected the right {how} (x={(rr[0] + rr[2]) // 2}, y={(rr[1] + rr[3]) // 2}, checked with the plugin)")
             return rr, None
         seen.append(f"y={(rr[1] + rr[3]) // 2}: {res.get('message')}")
     # put the plugin's selection back for next time
@@ -308,6 +316,57 @@ def _open_menu(ctl, r, item, row, main, note):
         if can_deselect:
             b.command("select", item["title"], item=item["id"])  # leave the item selected
     return None, ("no_menu_item", "the Explorer menu had no \"Save to Roblox\" item: " + "; ".join(tried))
+
+
+def _loose(t):
+    return "".join(ch for ch in (t or "").lower() if ch.isalnum())
+
+
+def _same_text(seen, want):
+    """OCR reads "(Original)" as "(0riginal)" or drops a space now and then."""
+    import difflib
+    a, b = _loose(seen), _loose(want)
+    return bool(a) and (a == b or (len(b) >= 6 and difflib.SequenceMatcher(None, a, b).ratio() >= 0.9))
+
+
+def _overlaps(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def _screen_rows(ctl, item, note):
+    """The item's Explorer rows, read off the screen. None = can't read the screen.
+
+    The plugin selects the item first (Studio scrolls the Explorer to it), then clears the selection,
+    so the Properties panel is empty and its Name / Parent rows can't be mistaken for the item.
+    Text Windows can name (the Properties rows, the plugin's own boxes) is skipped too, and so is
+    text with a "Name" or "Parent" label just left of it. Every row found is still checked by
+    clicking it and asking the plugin what got selected.
+    """
+    main = _main(ctl)
+    if main is None or not hasattr(ctl.d, "ocr"):
+        return None
+    b = ctl.bridge
+    b.command("select", item["title"], item=item["id"])
+    ctl.sleep(0.8)
+    b.command("deselect", item["title"], item=item["id"])
+    ctl.sleep(0.6)
+    lines = ctl.d.ocr(main["rect"])
+    if lines is None:
+        return None
+    known = ctl.d.named_elements(item["title"]) if hasattr(ctl.d, "named_elements") else []
+    labels = [rect for text, rect in lines if _loose(text) in ("name", "parent")]
+    rows = []
+    for text, rect in lines:
+        if not _same_text(text, item["title"]):
+            continue
+        cy = (rect[1] + rect[3]) / 2
+        if any(abs(cy - (lb[1] + lb[3]) / 2) <= 8 and lb[2] <= rect[0] + 4 and rect[0] - lb[2] < 400 for lb in labels):
+            continue  # "Name  <title>": a Properties row
+        if any(_overlaps(rect, k) for k in known):
+            continue  # Windows knows this text: it isn't the Explorer's (whose rows Windows can't see)
+        rows.append({"rect": [rect[0], rect[1] - 2, rect[2], rect[3] + 2], "ancestors": []})
+    note(f"read the screen: {len(rows)} row(s) called \"{item['title']}\" outside the Properties panel")
+    return rows
 
 
 def _open_dialog(ctl, r, item, note):

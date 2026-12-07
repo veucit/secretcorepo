@@ -86,6 +86,37 @@ class Refused(Exception):
     pass
 
 
+AUTO_UPDATE = os.environ.get("STUDIOCTL_NO_UPDATE") != "1"
+_update_checked = False
+
+
+def _self_update(url, key, want_sha):
+    """Studio Control on Noah's PC has a newer studioctl: fetch it and replace this file."""
+    global _update_checked
+    if _update_checked or not AUTO_UPDATE or not want_sha:
+        return
+    _update_checked = True
+    import hashlib
+    me = os.path.abspath(__file__)
+    try:
+        with open(me, "rb") as f:
+            if hashlib.sha256(f.read()).hexdigest() == want_sha:
+                return
+        req = urllib.request.Request(url + "/client")
+        req.add_header("Authorization", "Bearer " + key)
+        with urllib.request.urlopen(req, timeout=30) as r:
+            new = r.read()
+        if hashlib.sha256(new).hexdigest() != want_sha:
+            return
+        tmp = me + ".new"
+        with open(tmp, "wb") as f:
+            f.write(new)
+        os.replace(tmp, me)
+        print("(studioctl updated itself to match Studio Control on Noah's PC - new commands may be in --help)", file=sys.stderr)
+    except (OSError, urllib.error.URLError):
+        pass
+
+
 def call(url, key, method, path, body=None, timeout=30):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url + path, data=data, method=method)
@@ -94,7 +125,9 @@ def call(url, key, method, path, body=None, timeout=30):
         req.add_header("Content-Type", "application/json")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, dict(r.headers), r.read()
+            out = r.status, dict(r.headers), r.read()
+        _self_update(url, key, out[1].get("X-Studioctl-Sha256"))
+        return out
     except urllib.error.HTTPError as e:
         raw = e.read()
         try:

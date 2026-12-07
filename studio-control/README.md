@@ -12,7 +12,18 @@ in it** over a private Tailscale connection, so it can fill in Save to Roblox fo
 **In Normal mode you always click Submit and pay the fee yourself.** Full Access (below) changes
 that, only when you turn it on.
 
-## Install (once)
+## Easiest: the one exe
+
+Download **SecretCoStudioControl.exe** from the repo's **Releases** page and run it. That's all:
+- it installs/updates the Studio plugin by itself (into Studio's Plugins folder);
+- **Copy Grok Bot prompt** copies the prompt with your address and key already filled in;
+- Grok Bot's studioctl updates itself from your PC, so it never needs downloading again;
+- your key and settings live in `%LOCALAPPDATA%\SecretCoStudioControl`, so a newer exe keeps them.
+
+For a new version, click **Get the newest version**, download the exe, close the old one and run
+the new one. You still need **Tailscale** (below). Python is only needed to run from source.
+
+## Install from source (instead of the exe)
 
 1. **Python 3.11+** from python.org/downloads/windows. Tick **"Add python.exe to PATH"**.
 2. **Tailscale** from tailscale.com/download. Sign in. This is the private network; the PC is

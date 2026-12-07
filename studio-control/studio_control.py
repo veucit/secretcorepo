@@ -1,5 +1,5 @@
 """Secret Co Studio Control - lets an AI (Grok Bot) see and click Roblox Studio on this PC,
-safely. Start it with run.bat. See README.md.
+safely. Run SecretCoStudioControl.exe (or run.bat from the source folder). See README.md.
 
   Ctrl+Alt+X  KILL SWITCH - closes Studio Control instantly (Full Access ends with it)
   Ctrl+Alt+P  pause / resume (also clears a payment lock)
@@ -16,13 +16,13 @@ import threading
 import tkinter as tk
 from tkinter import messagebox
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from studiocontrol import bridge as bridge_mod  # noqa: E402
-from studiocontrol import netconfig  # noqa: E402
+from studiocontrol import bundle, netconfig  # noqa: E402
 from studiocontrol.server import FULL_ACCESS_PHRASE, Controller, serve  # noqa: E402
 
+HERE = bundle.data_dir()  # exe: %LOCALAPPDATA%\SecretCoStudioControl (kept between versions)
 SETTINGS = os.path.join(HERE, "control_settings.json")
 LOG = os.path.join(HERE, "control.log")
 
@@ -59,6 +59,7 @@ class App:
         self.events = thread_queue.Queue()
         self.driver = WindowsDriver()
         self.ctl = Controller(self.driver, self.s, state_dir=HERE, on_event=self._event)
+        self._startup_notes = []
         self.bridge = bridge_mod.Bridge()
         self.ctl.bridge = self.bridge
         try:
@@ -75,13 +76,14 @@ class App:
         keyboard.add_hotkey(hk["zone"], lambda: self._event(self.ctl.add_zone(*self.driver.mouse_position())))
 
         self.root = tk.Tk()
-        self.root.title("Secret Co Studio Control")
-        self.root.geometry("580x760")
+        self.root.title(f"Secret Co Studio Control ({bundle.VERSION})")
+        self.root.geometry("580x800")
         self.root.attributes("-topmost", True)
         self.root.protocol("WM_DELETE_WINDOW", kill_now)
         self._build()
         self._event(f"Studio Control is ON at http://{host}:{self.s['port']} (Tailscale only). NORMAL mode.")
         self._event(f"STOP: {hk['kill']}   Pause/resume: {hk['pause']}   No-click zone at mouse: {hk['zone']}")
+        self.install_plugin(quiet=True)
         self.root.after(300, self._loop)
 
     def _start_server(self):
@@ -127,7 +129,18 @@ class App:
             e = tk.Entry(line, textvariable=var, state="readonly")
             e.pack(side="left", expand=True, fill="x")
             tk.Button(line, text="Copy", command=lambda v=var: self.pyperclip.copy(v.get())).pack(side="left", padx=4)
-        tk.Button(conn, text="Make a new key (the old one stops working)", command=self.new_key).pack(anchor="e", padx=6, pady=4)
+        keyrow = tk.Frame(conn)
+        keyrow.pack(fill="x", padx=6, pady=4)
+        tk.Button(keyrow, text="Copy Grok Bot prompt (address + key filled in)", command=self.copy_prompt).pack(side="left")
+        tk.Button(keyrow, text="Make a new key", command=self.new_key).pack(side="right")
+
+        app = tk.LabelFrame(r, text="This program and the Studio plugin")
+        app.pack(fill="x", padx=10, pady=(0, 6))
+        arow = tk.Frame(app)
+        arow.pack(fill="x", padx=6, pady=4)
+        tk.Button(arow, text="Install / update Studio plugin", command=self.install_plugin).pack(side="left")
+        tk.Button(arow, text="Get the newest version", command=self.newest).pack(side="left", padx=6)
+        tk.Button(arow, text="Open settings folder", command=lambda: os.startfile(HERE)).pack(side="left")
 
         live = tk.LabelFrame(r, text="Live view for you (phone or browser on your Tailscale network)")
         live.pack(fill="x", padx=10, pady=(0, 6))
@@ -189,6 +202,33 @@ class App:
             self._event(f"Loaded the upload list ({n} items). Grok Bot can read it now.")
         except ValueError:
             messagebox.showinfo("Studio Control", "The clipboard doesn't hold the plugin's upload list.\n\nIn Studio click 'Copy list for the helper', press Ctrl+C, then click this again.", parent=self.root)
+
+    def copy_prompt(self):
+        try:
+            self.pyperclip.copy(bundle.grok_prompt(self.addr_var.get(), self.key_var.get()))
+            self._event("Grok Bot prompt copied (with the address and key). Paste it into Grok Bot.")
+        except OSError as e:
+            messagebox.showwarning("Studio Control", f"Couldn't read the prompt: {e}", parent=self.root)
+
+    def install_plugin(self, quiet=False):
+        try:
+            status, msg = bundle.install_plugin()
+        except OSError as e:
+            status, msg = "error", f"Couldn't copy the Studio plugin: {e}"
+        if quiet and status in ("no_plugin",):
+            return
+        self._event(msg)
+        if not quiet and status in ("error", "no_folder", "no_plugin"):
+            messagebox.showwarning("Studio Control", msg, parent=self.root)
+
+    def newest(self):
+        url = bundle.releases_url()
+        if url:
+            __import__("webbrowser").open(url)
+            self._event(f"You have {bundle.VERSION}. Download the newest SecretCoStudioControl.exe from the page that opened, "
+                        "close this one, and run the new one. Your key and settings stay.")
+        else:
+            self._event("This copy was run from source, so there's no download page. Ask Claude for the newest version.")
 
     def clear_zones(self):
         self.ctl.clear_zones()
@@ -270,7 +310,25 @@ class App:
         self.root.mainloop()
 
 
+def selftest():
+    """Used by the GitHub build: everything the exe needs is packed in and imports."""
+    import keyboard  # noqa: F401
+    import pyperclip  # noqa: F401
+
+    from studiocontrol.driver_windows import WindowsDriver  # noqa: F401
+    for rel in ("client/studioctl.py", "GROK_BOT_PROMPT.md", "plugin/" + bundle.PLUGIN_FILE):
+        if not os.path.exists(bundle.resource(rel)):
+            raise SystemExit(f"missing packed file: {rel}")
+    if "ADDRESS" in bundle.grok_prompt("http://x", "k"):
+        raise SystemExit("prompt placeholders not filled")
+    with open(os.path.join(os.environ.get("SELFTEST_OUT", "."), "selftest.txt"), "w") as f:
+        f.write("ok " + bundle.VERSION)
+
+
 if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        selftest()
+        sys.exit(0)
     if sys.platform != "win32":
         print("This runs on the Windows PC that has Roblox Studio.")
         sys.exit(1)

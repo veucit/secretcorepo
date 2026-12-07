@@ -994,6 +994,27 @@ class EndToEndTests(unittest.TestCase):
         _, _, body = studioctl.call(self.url, self.key, "GET", "/client")
         self.assertIn(b"studioctl", body)
 
+    def test_studioctl_updates_itself_from_the_pc(self):
+        old = os.path.join(self.home.name, "studioctl.py")
+        with open(old, "w") as f:
+            f.write("# an older studioctl\n")
+        real_file = studioctl.__file__
+        studioctl.__file__ = old
+        studioctl._update_checked = False
+        try:
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                studioctl.call(self.url, self.key, "GET", "/status")
+        finally:
+            studioctl.__file__ = real_file
+        with open(old, "rb") as a, open(real_file, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        self.assertIn("updated itself", err.getvalue())
+
+    def test_status_says_version(self):
+        st, headers, body = studioctl.call(self.url, self.key, "GET", "/status")
+        self.assertIn("version", json.loads(body))
+        self.assertTrue(headers.get("X-Studioctl-Sha256"))
+
     def test_full_flow(self):
         code, out = self.run_cli("setup", self.url, self.key)
         self.assertEqual(code, 0)
@@ -1076,6 +1097,58 @@ class EndToEndTests(unittest.TestCase):
         code, out = self.run_cli("batch", steps)
         self.assertEqual(code, 2)
         self.assertIn("STOPPED", out)
+
+
+class BundleTests(unittest.TestCase):
+    def setUp(self):
+        from studiocontrol import bundle
+        self.bundle = bundle
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = {"LOCALAPPDATA": self.tmp.name}
+        self.src = os.path.join(self.tmp.name, "plugin.rbxmx")
+        with open(self.src, "w") as f:
+            f.write("<roblox>v1</roblox>")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_installs_then_current_then_updates(self):
+        st, msg = self.bundle.install_plugin(self.env, self.src)
+        self.assertEqual(st, "installed")
+        dst = os.path.join(self.tmp.name, "Roblox", "Plugins", "SecretCoUGCSetup.rbxmx")
+        self.assertTrue(os.path.exists(dst))
+        self.assertEqual(self.bundle.install_plugin(self.env, self.src)[0], "current")
+        with open(self.src, "w") as f:
+            f.write("<roblox>v2</roblox>")
+        self.assertEqual(self.bundle.install_plugin(self.env, self.src)[0], "updated")
+        with open(dst) as f:
+            self.assertEqual(f.read(), "<roblox>v2</roblox>")
+
+    def test_other_copies_reported_not_deleted(self):
+        folder = os.path.join(self.tmp.name, "Roblox", "Plugins")
+        os.makedirs(folder)
+        other = os.path.join(folder, "SecretCoUGCSetup (1).rbxmx")
+        open(other, "w").close()
+        st, msg = self.bundle.install_plugin(self.env, self.src)
+        self.assertIn("SecretCoUGCSetup (1).rbxmx", msg)
+        self.assertTrue(os.path.exists(other))
+
+    def test_prompt_filled_in(self):
+        text = self.bundle.grok_prompt("http://100.1.2.3:8765", "SECRETKEY123")
+        self.assertIn("http://100.1.2.3:8765/client", text)
+        self.assertIn("setup http://100.1.2.3:8765 SECRETKEY123", text)
+        self.assertNotIn("ADDRESS", text)
+        self.assertNotIn("Fill in", text)  # the note for Noah above the line is left out
+
+    def test_exe_keeps_settings_in_appdata(self):
+        sys.frozen = True
+        try:
+            d = self.bundle.data_dir(self.env)
+        finally:
+            del sys.frozen
+        self.assertEqual(d, os.path.join(self.tmp.name, "SecretCoStudioControl"))
+        self.assertTrue(os.path.isdir(d))
+        self.assertEqual(self.bundle.data_dir(self.env), self.bundle.SOURCE_ROOT)  # from source: this folder
 
 
 if __name__ == "__main__":

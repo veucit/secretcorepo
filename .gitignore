@@ -7,3 +7,10 @@ helper/progress.json
 helper/upload_list.json
 helper/helper_settings.json
 helper/helper.log
+build/
+studio-control/dist/
+studio-control/build/
+*.spec
+selftest.txt
+full_access_log.jsonl
+full_access_shots/

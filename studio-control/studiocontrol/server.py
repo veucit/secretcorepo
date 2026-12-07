@@ -50,7 +50,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import fillitem
+from . import bundle, fillitem
 from . import policy as P
 
 log = logging.getLogger("studiocontrol")
@@ -365,6 +365,7 @@ class Controller:
         self.tick()
         left = self.time_left()
         return {
+            "version": bundle.VERSION,
             "mode": self.mode,
             "whole_computer": self.mode == "full" and self.whole,
             "plugin_connected": bool(self.bridge and self.bridge.connected()),
@@ -727,7 +728,8 @@ class Controller:
         return {"ok": True, "done": len(self.done)}
 
 
-CLIENT_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "client", "studioctl.py")
+CLIENT_PATH = bundle.resource("client/studioctl.py")
+CLIENT_SHA = bundle.client_sha()
 
 
 LIVE_PAGE = """<!doctype html><html><head><meta name=viewport content="width=device-width,initial-scale=1">
@@ -771,6 +773,9 @@ def make_handler(controller, token, view_key=None):
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            if CLIENT_SHA:  # lets studioctl on Grok Bot's computer update itself
+                self.send_header("X-Studioctl-Sha256", CLIENT_SHA)
+            self.send_header("X-Studio-Control-Version", bundle.VERSION)
             for k, v in (headers or {}).items():
                 self.send_header(k, v)
             self.end_headers()

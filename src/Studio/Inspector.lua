@@ -15,6 +15,7 @@ local Util = require(script.Parent.Util)
 local Fitter = require(script.Parent.Fitter)
 local Textures = require(script.Parent.Textures)
 local Thumbnail = require(script.Parent.Thumbnail)
+local SchemaClean = require(script.Parent.SchemaClean)
 
 local Inspector = {}
 
@@ -131,6 +132,32 @@ function Inspector.facts(root: Instance, s, meta: { description: string? }?, opt
 		elseif not Constants.AllowedDescendantClasses[d.ClassName] then
 			table.insert(f.disallowed, path .. " (" .. d.ClassName .. ")")
 		end
+	end
+
+	-- Roblox's exact upload schema (catches what the class list above allows but Studio
+	-- rejects, e.g. a SpecialMesh under a MeshPart Handle or a second Attachment).
+	f.schemaMissing = {}
+	if root:IsA("Accessory") and s.attachment then
+		local rep = SchemaClean.report(root, s.attachment)
+		local prefix = root.Name .. "."
+		for _, p in rep.extra do
+			local rel = if string.sub(p, 1, #prefix) == prefix then string.sub(p, #prefix + 1) else p
+			local known = false
+			for _, list in { f.extraParts, f.scripts, f.disallowed } do
+				for _, e in list do
+					if e == rel or string.sub(e, 1, #rel + 1) == rel .. " " then
+						known = true
+					end
+				end
+			end
+			if not known then
+				table.insert(f.disallowed, rel .. " (not in Roblox's approved list)")
+			end
+		end
+		for _, b in rep.banned do
+			table.insert(f.disallowed, b)
+		end
+		f.schemaMissing = rep.missing
 	end
 
 	if handle then

@@ -42,6 +42,9 @@ local FAIL_TEXT: { [string]: (Result) -> (string, string?) } = {
 	scripts = function(_r)
 		return "Has a script inside. Roblox won't accept that.", "clean"
 	end,
+	schema = function(r)
+		return "Missing something Roblox requires (" .. r.detail .. ").", "attach"
+	end,
 	props = function(_r)
 		return "Material, see-through or tint settings are wrong.", "props"
 	end,

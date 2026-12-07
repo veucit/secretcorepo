@@ -15,6 +15,7 @@ local specs = {
 	{ name = "ColorMath+Names+Palettes+Similarity", fn = require("./ColorMath.spec") },
 	{ name = "Automation", fn = require("./Automation.spec") },
 	{ name = "Easy mode (PNG, OBJ, plain messages, helper queue)", fn = require("./Easy.spec") },
+	{ name = "Roblox upload schema", fn = require("./Schema.spec") },
 }
 
 local ok = TestEZLite.run(specs)

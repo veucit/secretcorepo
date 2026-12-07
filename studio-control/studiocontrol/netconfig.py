@@ -14,10 +14,14 @@ DEFAULTS = {
     "key": "",
     "hotkeys": {"kill": "ctrl+alt+x", "pause": "ctrl+alt+p", "zone": "ctrl+alt+b"},
     "min_seconds_between_actions": 0.15,
-    "max_actions_per_minute": 90,
+    "max_actions_per_minute": 180,
     "blocked_click_words": None,  # None = the built-in list (policy.py)
     "lock_words": None,
     "blocked_exact_names": None,
+    # Full Access keeps these blocked unless you change true -> false here.
+    "full_access_hard_blocks": {"prices_and_sales": True, "buy_robux_premium": True, "delete": True},
+    # Counted against a Full Access Robux budget when the fee can't be read from the window.
+    "assumed_upload_fee_robux": 750,
 }
 
 TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")

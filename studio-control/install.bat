@@ -15,6 +15,9 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+echo Installing Windows OCR support (optional - only used to read long dropdown lists)...
+.venv\Scripts\python -m pip install winsdk
+if errorlevel 1 echo (OCR support did not install - everything else still works.)
 echo.
 echo Done. Double-click run.bat to start Studio Control.
 pause

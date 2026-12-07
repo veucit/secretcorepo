@@ -12,13 +12,16 @@ except Exception:  # noqa: BLE001
     except Exception:  # noqa: BLE001
         pass
 
+import asyncio
+
 import psutil
 import pyautogui
 import pyperclip
 import win32con
 import win32gui
 import win32process
-from PIL import ImageGrab
+import win32ui
+from PIL import Image, ImageGrab
 from pywinauto import Desktop
 from pywinauto.controls.hwndwrapper import HwndWrapper
 
@@ -26,6 +29,17 @@ pyautogui.FAILSAFE = True  # slam the mouse into a screen corner = emergency sto
 pyautogui.PAUSE = 0.05
 
 GA_ROOT = 2
+PW_RENDERFULLCONTENT = 2
+
+try:  # Windows' built-in OCR (optional: only for `select` when UI Automation can't see a list)
+    from winsdk.windows.globalization import Language  # noqa: F401
+    from winsdk.windows.graphics.imaging import BitmapPixelFormat, SoftwareBitmap
+    from winsdk.windows.media.ocr import OcrEngine
+    from winsdk.windows.storage.streams import DataWriter
+
+    HAVE_OCR = True
+except Exception:  # noqa: BLE001
+    HAVE_OCR = False
 STUDIO_PROCESSES = {"robloxstudiobeta.exe", "robloxstudio.exe"}
 
 
@@ -102,6 +116,10 @@ class WindowsDriver:
                 break
         return chain
 
+    def foreground_id(self):
+        fg = win32gui.GetForegroundWindow()
+        return int(win32gui.GetAncestor(fg, GA_ROOT) or fg) if fg else None
+
     def studio_in_front(self):
         fg = win32gui.GetForegroundWindow()
         return bool(fg) and self._is_studio(win32gui.GetAncestor(fg, GA_ROOT) or fg)
@@ -139,8 +157,42 @@ class WindowsDriver:
         return texts
 
     # screen ----------------------------------------------------------------------------------
-    def capture(self, rect, max_width):
-        img = ImageGrab.grab(bbox=tuple(rect), all_screens=True)
+    def _print_window(self, hwnd, rect):
+        """The window's own pixels (PrintWindow), even if another app covers it."""
+        w, h = rect[2] - rect[0], rect[3] - rect[1]
+        hdc = win32gui.GetWindowDC(hwnd)
+        src = win32ui.CreateDCFromHandle(hdc)
+        mem = src.CreateCompatibleDC()
+        bmp = win32ui.CreateBitmap()
+        try:
+            bmp.CreateCompatibleBitmap(src, w, h)
+            mem.SelectObject(bmp)
+            ok = ctypes.windll.user32.PrintWindow(hwnd, mem.GetSafeHdc(), PW_RENDERFULLCONTENT)
+            info = bmp.GetInfo()
+            img = Image.frombuffer("RGB", (info["bmWidth"], info["bmHeight"]), bmp.GetBitmapBits(True), "raw", "BGRX", 0, 1)
+        finally:
+            win32gui.DeleteObject(bmp.GetHandle())
+            mem.DeleteDC()
+            src.DeleteDC()
+            win32gui.ReleaseDC(hwnd, hdc)
+        if not ok:
+            return None
+        # A fully black/one-colour result means the window didn't draw (some GPU views) - fall back.
+        extrema = img.convert("L").getextrema()
+        if extrema[0] == extrema[1]:
+            return None
+        return img
+
+    def capture(self, window_id, rect, max_width):
+        img = None
+        try:
+            img = self._print_window(window_id, rect)
+        except Exception:  # noqa: BLE001
+            img = None
+        if img is None:  # fall back to the screen, with the window brought to the front first
+            if self.foreground_id() != window_id:
+                self.focus(window_id)
+            img = ImageGrab.grab(bbox=tuple(rect), all_screens=True)
         scale = 1.0
         if img.width > max_width:
             scale = max_width / img.width
@@ -148,6 +200,126 @@ class WindowsDriver:
         buf = io.BytesIO()
         img.save(buf, "PNG", optimize=True)
         return buf.getvalue(), scale
+
+    # UI Automation ---------------------------------------------------------------------------
+    def window_elements(self, window_id, limit=1500):
+        out = []
+        try:
+            win = self.desk.window(handle=window_id)
+            for el in win.descendants()[:limit]:
+                try:
+                    info = el.element_info
+                    r = info.rectangle
+                    item = {"type": info.control_type, "name": info.name or "", "automation_id": info.automation_id or "",
+                            "rect": [r.left, r.top, r.right, r.bottom]}
+                    try:
+                        if info.control_type in ("Edit", "ComboBox", "Document"):
+                            v = el.iface_value.CurrentValue
+                            if v:
+                                item["value"] = v
+                    except Exception:  # noqa: BLE001
+                        pass
+                    if item["name"] or item.get("value") or info.control_type in ("Edit", "ComboBox", "Button"):
+                        out.append(item)
+                except Exception:  # noqa: BLE001
+                    continue
+        except Exception:  # noqa: BLE001
+            return []
+        return out
+
+    def _find_combo(self, win, label):
+        want = (label or "").strip().lower()
+        combos = win.descendants(control_type="ComboBox")
+        for c in combos:  # named after its label
+            if want and (c.element_info.name or "").strip().lower().startswith(want):
+                return c
+        if not want:
+            return combos[0] if len(combos) == 1 else None
+        # A Text label with that name: take the combo closest below/right of it
+        labels = [t for t in win.descendants(control_type="Text") if (t.element_info.name or "").strip().lower().startswith(want)]
+        best, best_d = None, None
+        for t in labels:
+            lr = t.rectangle()
+            for c in combos:
+                cr = c.rectangle()
+                if cr.top + 5 < lr.top:
+                    continue
+                d = abs(cr.left - lr.left) + abs(cr.top - lr.top)
+                if best_d is None or d < best_d:
+                    best, best_d = c, d
+        return best
+
+    def select_uia(self, window_id, label, option):
+        try:
+            win = self.desk.window(handle=window_id)
+            combo = self._find_combo(win, label)
+            if combo is None:
+                return None
+            try:
+                combo.expand()
+            except Exception:  # noqa: BLE001
+                combo.click_input()
+            time.sleep(0.3)
+            want = option.strip().lower()
+            items = []
+            # Qt often puts the open list in its own small pop-up window of Studio
+            popups = [self.desk.window(handle=w["id"]) for w in self.studio_windows() if w["id"] != window_id]
+            for scope in [combo, *popups]:
+                try:
+                    items = [i for i in scope.descendants(control_type="ListItem") if (i.element_info.name or "").strip()]
+                except Exception:  # noqa: BLE001
+                    items = []
+                if items:
+                    break
+            hit = next((i for i in items if i.element_info.name.strip().lower() == want), None) or \
+                next((i for i in items if i.element_info.name.strip().lower().startswith(want)), None)
+            if hit is None:
+                try:
+                    combo.collapse()
+                except Exception:  # noqa: BLE001
+                    pyautogui.press("esc")
+                return None
+            try:
+                hit.iface_scroll_item.ScrollIntoView()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                hit.select()
+            except Exception:  # noqa: BLE001
+                hit.click_input()
+            try:
+                combo.collapse()
+            except Exception:  # noqa: BLE001
+                pass
+            return {"chosen": hit.element_info.name}
+        except Exception:  # noqa: BLE001
+            return None
+
+    def ocr(self, rect):
+        if not HAVE_OCR:
+            return None
+        img = ImageGrab.grab(bbox=tuple(rect), all_screens=True).convert("RGBA")
+        return asyncio.run(self._ocr(img, rect))
+
+    async def _ocr(self, img, rect):
+        writer = DataWriter()
+        writer.write_bytes(img.tobytes())
+        bmp = SoftwareBitmap.create_copy_from_buffer(writer.detach_buffer(), BitmapPixelFormat.RGBA8, img.width, img.height)
+        engine = OcrEngine.try_create_from_user_profile_languages()
+        if engine is None:
+            return None
+        res = await engine.recognize_async(bmp)
+        out = []
+        for line in res.lines:
+            ws = list(line.words)
+            if not ws:
+                continue
+            l = min(w.bounding_rect.x for w in ws)
+            t = min(w.bounding_rect.y for w in ws)
+            r = max(w.bounding_rect.x + w.bounding_rect.width for w in ws)
+            b = max(w.bounding_rect.y + w.bounding_rect.height for w in ws)
+            out.append((line.text, (int(rect[0] + l), int(rect[1] + t), int(rect[0] + r), int(rect[1] + b))))
+        return out
 
     # input -----------------------------------------------------------------------------------
     def click(self, x, y, button, double):

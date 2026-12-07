@@ -12,7 +12,21 @@ Runs on the AI's Linux computer. Python 3.8+, no extra packages.
                                              X Y = pixels in the latest screenshot of that window
   studioctl scroll X Y CLICKS [--window ID]  negative CLICKS scrolls down
   studioctl type "text"   (or: studioctl type --file desc.txt)
-  studioctl key tab                          allowed keys: see `status` (never Enter/Space)
+  studioctl key tab                          allowed keys: see `status`
+  studioctl select "Creator" "Secret Co" [--window ID] [--at X Y]
+                                             open a dropdown and pick an option by its text
+                                             (--at = where the dropdown is, for the OCR fallback)
+  studioctl text [--window ID] [--all]       the window's labels, fields, values, errors, buttons
+                                             (with x/y to click, in screenshot pixels)
+  studioctl batch steps.json [--shot-window ID] [--max-width N]
+                                             run many steps in ONE request, get ONE screenshot.
+                                             steps.json: [{"action": "click", "x": 10, "y": 20},
+                                               {"action": "type", "text": "..."}, {"action": "key", "key": "tab"},
+                                               {"action": "select", "label": "Creator", "option": "Secret Co"},
+                                               {"action": "scroll", "x": 1, "y": 2, "clicks": -3},
+                                               {"action": "wait", "seconds": 1}, {"action": "focus", "window": ID}]
+                                             (or {"steps": [...], "shot": {"window": ID}}; "-" reads stdin).
+                                             Stops at the first refused/failed step.
   studioctl focus [--window ID]              bring that Studio window to the front
   studioctl list                             the upload list (titles, descriptions, done flags)
   studioctl done "Item title"                mark an item handled
@@ -23,6 +37,7 @@ Exit code 0 = ok, 2 = refused by the safety rules (read the message), 1 = other 
 """
 
 import argparse
+import base64
 import json
 import os
 import sys
@@ -135,6 +150,19 @@ def main(argv=None):
     p.add_argument("key")
     p = sub.add_parser("focus")
     p.add_argument("--window", type=int)
+    p = sub.add_parser("select")
+    p.add_argument("label")
+    p.add_argument("option")
+    p.add_argument("--window", type=int)
+    p.add_argument("--at", type=float, nargs=2, metavar=("X", "Y"))
+    p = sub.add_parser("text")
+    p.add_argument("--window", type=int)
+    p.add_argument("--all", action="store_true", help="also show unnamed controls")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("batch")
+    p.add_argument("file")
+    p.add_argument("--shot-window", type=int)
+    p.add_argument("--max-width", type=int, default=1600)
     sub.add_parser("list")
     p = sub.add_parser("done")
     p.add_argument("title")
@@ -144,7 +172,7 @@ def main(argv=None):
         save_conf({"url": a.url.rstrip("/"), "key": a.key})
         conf, url, key = load_conf()
         st = get_json(url, key, "/status")
-        print(f"Connected. Studio windows: {len(st['windows'])}. Paused: {st['paused']}.")
+        print(f"Connected. Mode: {st.get('mode', 'normal').upper()}. Studio windows: {len(st['windows'])}. Paused: {st['paused']}.")
         print("Rules:", st["rules"])
         return 0
 
@@ -193,6 +221,57 @@ def main(argv=None):
             wid = pick_window(conf, url, key, a.window)
             r = post(url, key, "/focus", {"window": wid})
             print("Studio is in front" if r["ok"] else "Couldn't bring Studio to the front - ask Noah to click on Studio.")
+        elif a.cmd == "select":
+            wid = pick_window(conf, url, key, a.window)
+            body = {"window": wid, "label": a.label, "option": a.option}
+            if a.at:
+                body["at"] = list(a.at)
+            r = post(url, key, "/select", body)
+            print(f"selected \"{r['chosen']}\" ({r['method']})")
+        elif a.cmd == "text":
+            wid = pick_window(conf, url, key, a.window)
+            r = get_json(url, key, f"/text?window={wid}")
+            if a.json:
+                print(json.dumps(r, indent=2, ensure_ascii=False))
+            else:
+                print(f"window {r['window']} \"{r['title']}\" - {r['note']}")
+                for e in r["elements"]:
+                    if not a.all and not (e.get("name") or e.get("value")):
+                        continue
+                    pos = f"@{e['x']},{e['y']}" if "x" in e else ""
+                    val = f" = {e['value']!r}" if e.get("value") else ""
+                    print(f"{e['type'] or '?':<12} {pos:<12} {e.get('name', '')!r}{val}")
+        elif a.cmd == "batch":
+            raw = sys.stdin.read() if a.file == "-" else open(a.file, "r", encoding="utf-8").read()
+            data = json.loads(raw)
+            steps = data if isinstance(data, list) else data.get("steps")
+            shot = {} if isinstance(data, list) else dict(data.get("shot") or {})
+            if a.shot_window is not None:
+                shot["window"] = a.shot_window
+            shot.setdefault("max_width", a.max_width)
+            if "window" not in shot and conf.get("window") is not None:
+                shot["window"] = conf["window"]
+            for st in steps or []:
+                if st.get("action") in ("click", "scroll", "select") and "window" not in st and conf.get("window") is not None:
+                    st["window"] = conf["window"]
+            r = post(url, key, "/batch", {"steps": steps, "shot": shot})
+            for res in r["results"]:
+                extra = res.get("refused") or res.get("error") or (f"\"{res['clicked']}\"" if res.get("clicked") else "") or res.get("chosen") or ""
+                print(f"step {res['step']:>2} {res['action']:<7} {'ok' if res.get('ok') else 'STOPPED'} {extra}")
+            shot_r = r.get("screenshot")
+            if shot_r:
+                os.makedirs(SHOTS, exist_ok=True)
+                path = os.path.join(SHOTS, f"studio-{shot_r['window']}-{int(time.time() * 1000)}.png")
+                with open(path, "wb") as f:
+                    f.write(base64.b64decode(shot_r["png_base64"]))
+                conf["window"] = shot_r["window"]
+                save_conf(conf)
+                print(path)
+                print(f"window {shot_r['window']} \"{shot_r['title']}\" (scale {shot_r['scale']:.4f})")
+            elif r.get("screenshot_error"):
+                print("no screenshot: " + r["screenshot_error"])
+            if not r["ok"]:
+                return 2
         elif a.cmd == "list":
             print(json.dumps(get_json(url, key, "/list"), indent=2, ensure_ascii=False))
         elif a.cmd == "done":

@@ -41,6 +41,7 @@ export type Facts = {
 	extraParts: { string },
 	scripts: { string },
 	disallowed: { string },
+	schemaMissing: { string }?, -- from Roblox's upload schema (Studio only)
 	attachments: { string },
 	typeKey: string,
 	expectedAttachment: string,
@@ -194,6 +195,14 @@ function Validation.run(f: Facts, limits: { [string]: number }?): { Result }
 		result(out, "extras", "No extra parts/objects", "pass", "None")
 	else
 		result(out, "extras", "No extra parts/objects", "fail", list(extras))
+	end
+
+	if f.schemaMissing then
+		if #f.schemaMissing == 0 then
+			result(out, "schema", "Matches Roblox's upload schema", "pass", "OK")
+		else
+			result(out, "schema", "Matches Roblox's upload schema", "fail", list(f.schemaMissing))
+		end
 	end
 
 	-- Marketplace property requirements

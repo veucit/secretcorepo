@@ -12,7 +12,6 @@
 local Workspace = game:GetService("Workspace")
 
 local Root = script.Parent.Parent
-local Constants = require(Root.Core.Constants)
 local Validation = require(Root.Core.Validation)
 local Plain = require(Root.Core.Plain)
 local Util = require(script.Parent.Util)
@@ -24,6 +23,7 @@ local Thumbnail = require(script.Parent.Thumbnail)
 local AccessoryBuilder = require(script.Parent.AccessoryBuilder)
 local BulkImport = require(script.Parent.BulkImport)
 local FileImport = require(script.Parent.FileImport)
+local SchemaClean = require(script.Parent.SchemaClean)
 
 local EasyMode = {}
 
@@ -194,6 +194,16 @@ function EasyMode.run(state: State, settings, deps: Deps): Report
 		table.insert(notes, w)
 	end
 
+	-- Clean every not-yet-uploaded color against Roblox's upload schema before checking.
+	for _, e in EasyMode.items(s.style) do
+		if Store.getMeta(e.wrapper, "Uploaded") ~= true then
+			local note = SchemaClean.summary(e.accessory.Name, SchemaClean.clean(e.accessory, s.attachment))
+			if note then
+				table.insert(notes, note)
+			end
+		end
+	end
+
 	progress(0.8, "Checking everything…")
 	local results = EasyMode.check(s, deps.limits)
 	progress(1, "Done")
@@ -202,21 +212,11 @@ end
 
 -- Fixes --------------------------------------------------------------------------------------
 
-local function clean(acc: Accessory): number
-	local handle = Util.findHandle(acc)
-	local removed = 0
-	for _, d in acc:GetDescendants() do
-		if d == handle or not d.Parent then
-			continue
-		end
-		-- Keep the allowed helper objects (attachment, thumbnail config, scale tag...); remove
-		-- scripts, extra parts and anything else Roblox rejects.
-		if not Constants.AllowedDescendantClasses[d.ClassName] then
-			d:Destroy()
-			removed += 1
-		end
-	end
-	return removed
+-- Make the item match Roblox's approved upload schema exactly (Core/Schema): renames what
+-- can be renamed, removes scripts, extra parts and anything else Studio's upload check rejects.
+local function clean(acc: Accessory, attachment: string): number
+	local r = SchemaClean.clean(acc, attachment)
+	return #r.removed + #r.renamed
 end
 
 -- Apply one fix to the item (and the master where the fix is about placement).
@@ -231,7 +231,7 @@ function EasyMode.fix(item: ItemResult, fixId: string, s, limits)
 		end
 		Fitter.fitInside(acc, fs)
 	elseif fixId == "clean" then
-		clean(acc)
+		clean(acc, s.attachment)
 	elseif fixId == "props" and handle then
 		AccessoryBuilder.prepareHandle(handle)
 	elseif fixId == "texts" then

@@ -16,6 +16,7 @@ local Store = require(Root.Studio.Store)
 local Fitter = require(Root.Studio.Fitter)
 local Inspector = require(Root.Studio.Inspector)
 local HelperExport = require(Root.Studio.HelperExport)
+local SchemaClean = require(Root.Studio.SchemaClean)
 local Theme = require(script.Parent.Parent.Theme)
 local C = require(script.Parent.Parent.Components)
 
@@ -289,6 +290,15 @@ function UploadTab.build(app, page)
 			if Store.getMeta(e.wrapper, "Uploaded") == true then
 				continue
 			end
+			-- Strip anything Roblox's upload check would reject before Noah opens Save to Roblox.
+			local fs = UploadTab.deriveSettings(e.accessory, app:fitSettings())
+			local cleaned = Util.record("Clean for upload", function()
+				return SchemaClean.clean(e.accessory, fs.attachment)
+			end)
+			local cleanNote = cleaned and SchemaClean.summary(e.accessory.Name, cleaned)
+			if cleanNote then
+				print(cleanNote)
+			end
 			validateOne(e)
 			e.status = itemStatus(e)
 			if e.status == "Ready" then
@@ -300,7 +310,10 @@ function UploadTab.build(app, page)
 				box:CaptureFocus()
 				box.SelectionStart = 1
 				box.CursorPosition = #box.Text + 1
-				app:status(`Prepped {e.accessory.Name} - Ctrl+C the title, then right-click > Save to Roblox`, "pass")
+				app:status(
+					`Prepped {e.accessory.Name}{if cleanNote then " (cleaned for upload - see Output)" else ""} - Ctrl+C the title, then right-click > Save to Roblox`,
+					"pass"
+				)
 				return true
 			end
 		end

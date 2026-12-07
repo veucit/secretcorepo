@@ -1,16 +1,21 @@
 """The control server: a tiny HTTP API that the remote AI (Grok Bot) calls.
 
 Every request needs the secret key ("Authorization: Bearer <key>"). Every action is checked by
-Controller before anything happens on screen, and logged.
+Controller before anything happens on screen, and logged. Full Access can only be turned on
+from Noah's PC (Controller.enable_full, called by the control window) - there is no HTTP route
+for it, on purpose.
 
-  GET  /status                      paused/locked state, Studio windows, the rules
+  GET  /status                      mode, time left, budget, paused/locked, windows, rules
   GET  /windows                     Studio's windows (id, title, rect, in front)
-  GET  /screenshot?window=ID&max_width=1600   PNG of that Studio window
+  GET  /screenshot?window=ID&max_width=1600   PNG of that Studio window (window contents only)
+  GET  /text?window=ID              the window's controls/text via UI Automation
   POST /focus     {"window": ID}
   POST /click     {"window": ID, "x": .., "y": .., "button": "left"|"right", "double": false}
   POST /scroll    {"window": ID, "x": .., "y": .., "clicks": -3}
-  POST /type      {"text": "..."}       (pasted into the focused Studio box)
-  POST /key       {"key": "tab"}        (only harmless keys - never Enter or Space)
+  POST /type      {"text": "...", "window": ID?}
+  POST /key       {"key": "tab", "window": ID?}
+  POST /select    {"window": ID, "label": "Creator", "option": "Secret Co", "at": [x, y]?}
+  POST /batch     {"steps": [{"action": "click", ...}, ...], "shot": {"window": ID, "max_width": 1600}}
   GET  /client                       studioctl.py (the command-line tool for the AI's computer)
   GET  /list                         the upload list Noah loaded (titles, descriptions...)
   POST /done      {"title": "..."}       mark an item as handled
@@ -19,15 +24,18 @@ x/y are pixels in the latest screenshot of that window (the server undoes any sh
 
 The driver does the real screen work (driver_windows.py; a fake one in tests):
   studio_windows() -> [{"id", "title", "rect", "foreground"}]
-  capture(rect, max_width) -> (png_bytes, scale)        scale = screenshot px / screen px
+  capture(window_id, rect, max_width) -> (png_bytes, scale)   scale = screenshot px / screen px
   root_at(x, y) -> {"id", "title", "rect", "studio": bool} | None
   element_chain(x, y) -> [(name, control_type), ...] | None
-  studio_in_front() -> bool
-  focus(window_id) -> bool
+  studio_in_front() -> bool;  foreground_id() -> int | None;  focus(window_id) -> bool
   popup_texts() -> [str]       titles/texts of Studio's pop-up windows
+  window_elements(window_id) -> [{"type", "name", "value", "rect", "automation_id"}]
+  select_uia(window_id, label, option) -> {"chosen": str} | None (None = couldn't by UIA)
+  ocr(rect) -> [(text, (l, t, r, b))] | None (None = OCR not available)
   click(x, y, button, double); scroll(x, y, clicks); paste(text); press(key)
 """
 
+import base64
 import hmac
 import json
 import logging
@@ -41,6 +49,10 @@ from . import policy as P
 
 log = logging.getLogger("studiocontrol")
 
+FULL_ACCESS_PHRASE = "FULL ACCESS"
+SAME_UPLOAD_SECONDS = 90  # spend clicks this close together are one upload (Submit, then Confirm)
+MAX_BATCH_STEPS = 60
+
 
 class Refused(Exception):
     def __init__(self, message, status=409):
@@ -49,22 +61,32 @@ class Refused(Exception):
 
 
 class Controller:
-    def __init__(self, driver, settings=None, state_dir=None, on_event=None, clock=time.monotonic):
+    def __init__(self, driver, settings=None, state_dir=None, on_event=None, clock=time.monotonic, sleep=time.sleep):
         s = settings or {}
         self.d = driver
-        self.policy = P.Policy(s.get("blocked_click_words"), s.get("lock_words"), s.get("blocked_exact_names"))
+        self.policy = P.Policy(s.get("blocked_click_words"), s.get("lock_words"), s.get("blocked_exact_names"),
+                               s.get("full_access_hard_blocks"))
         self.min_gap = float(s.get("min_seconds_between_actions", 0.15))
-        self.max_per_minute = int(s.get("max_actions_per_minute", 90))
+        self.max_per_minute = int(s.get("max_actions_per_minute", 180))
+        self.assumed_fee = int(s.get("assumed_upload_fee_robux", 750))
         self.state_dir = state_dir
         self.on_event = on_event or (lambda text: None)
         self.clock = clock
+        self.sleep = sleep
         self.paused = False
         self.locked = None  # reason text while a payment window was seen
         self.shots = {}  # window id -> (scale, rect) of the latest screenshot
+        self.active_window = None
         self.zones = self._load_json("zones.json", [])
         self.done = set(self._load_json("done.json", []))
         self._recent = []
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        # Full Access - always off at start
+        self.mode = "normal"
+        self.full_until = None  # clock() deadline, or None = until Noah turns it off
+        self.budget = {"max_uploads": None, "max_robux": None}
+        self.spent = {"uploads": 0, "robux": 0}
+        self._upload = None  # {"at": clock, "fee": int, "fee_known": bool} for the upload in progress
 
     # files ----------------------------------------------------------------------------------
     def _path(self, name):
@@ -86,12 +108,77 @@ class Controller:
             with open(p, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2)
 
-    # Noah's controls (console / hotkeys) ----------------------------------------------------
+    # Noah's controls (control window / hotkeys) - never reachable over HTTP ------------------
     def set_paused(self, paused):
-        self.paused = paused
-        if not paused:
-            self.locked = None
+        with self._lock:
+            self.paused = paused
+            if not paused:
+                self.locked = None
         self.on_event("PAUSED - the AI can't do anything" if paused else "Resumed - the AI can control Studio again")
+
+    def enable_full(self, typed, minutes=60, max_uploads=None, max_robux=None):
+        """Turn Full Access on. Only the control window on Noah's PC calls this."""
+        if (typed or "").strip() != FULL_ACCESS_PHRASE:
+            raise ValueError(f"Full Access not turned on - you need to type {FULL_ACCESS_PHRASE} exactly.")
+        with self._lock:
+            self.mode = "full"
+            self.full_until = None if minutes is None else self.clock() + float(minutes) * 60
+            self.budget = {"max_uploads": int(max_uploads) if max_uploads else None,
+                           "max_robux": int(max_robux) if max_robux else None}
+            self.spent = {"uploads": 0, "robux": 0}
+            self._upload = None
+            self.locked = None
+            self.paused = False
+        limit = "until you turn it off" if minutes is None else f"for {int(minutes)} minutes"
+        b = self.budget_text()
+        self.on_event(f"FULL ACCESS ON {limit}{' - budget ' + b if b else ''}. Grok Bot can click Submit and pay upload fees.")
+        self._full_log({"event": "full_access_on", "minutes": minutes, "budget": self.budget})
+
+    def end_full(self, reason="turned off"):
+        with self._lock:
+            if self.mode != "full":
+                return False
+            self.mode = "normal"
+            self.full_until = None
+            self._upload = None
+        self.on_event(f"Full Access OFF ({reason}). Back to Normal mode.")
+        self._full_log({"event": "full_access_off", "reason": reason, "spent": dict(self.spent)})
+        return True
+
+    def stop(self):
+        """The big STOP button: end Full Access and pause everything."""
+        self.end_full("STOP pressed")
+        self.set_paused(True)
+
+    def tick(self):
+        """Ends Full Access when its time is up or its budget is spent. Called often."""
+        if self.mode != "full":
+            return
+        now = self.clock()
+        if self.full_until is not None and now >= self.full_until:
+            self.end_full("time limit reached")
+        elif self._budget_exhausted() and (self._upload is None or now - self._upload["at"] > SAME_UPLOAD_SECONDS):
+            self.end_full("budget used up")
+
+    def time_left(self):
+        if self.mode != "full":
+            return 0
+        if self.full_until is None:
+            return None
+        return max(0, int(self.full_until - self.clock()))
+
+    def budget_text(self):
+        parts = []
+        if self.budget["max_uploads"]:
+            parts.append(f"{self.spent['uploads']}/{self.budget['max_uploads']} uploads")
+        if self.budget["max_robux"]:
+            parts.append(f"{self.spent['robux']}/{self.budget['max_robux']} Robux")
+        return ", ".join(parts)
+
+    def _budget_exhausted(self):
+        b, s = self.budget, self.spent
+        return bool((b["max_uploads"] and s["uploads"] >= b["max_uploads"])
+                    or (b["max_robux"] and s["robux"] >= b["max_robux"]))
 
     def add_zone(self, x, y, size=70):
         root = self.d.root_at(x, y)
@@ -114,14 +201,39 @@ class Controller:
         self._save_json("upload_list.json", data)
         return len(data.get("items") or [])
 
+    # Full Access log ------------------------------------------------------------------------
+    def _full_log(self, entry, window=None):
+        p = self._path("full_access_log.jsonl")
+        if not p:
+            return
+        entry = dict(entry)
+        entry["time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        if window is not None:
+            entry["window"] = window.get("title")
+            try:
+                png, _ = self.d.capture(window["id"], window["rect"], 320)
+                shots = self._path("full_access_shots")
+                os.makedirs(shots, exist_ok=True)
+                name = time.strftime("%Y%m%d-%H%M%S") + f"-{int(self.clock() * 1000) % 1000:03d}.png"
+                with open(os.path.join(shots, name), "wb") as f:
+                    f.write(png)
+                entry["thumbnail"] = "full_access_shots/" + name
+            except Exception:  # noqa: BLE001
+                entry["thumbnail"] = None
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
     # checks -----------------------------------------------------------------------------------
-    def _guard(self, action):
+    def _guard(self, wait=False):
+        self.tick()
         if self.paused:
             raise Refused("Noah has paused remote control. Wait for him to resume it.", 423)
-        hit = self.policy.lock_text(self.d.popup_texts())
+        hit = self.policy.lock_text(self.d.popup_texts(), self.mode)
         if hit:
             self.locked = hit
-            self.on_event(f"LOCKED: a payment-looking window is open (\"{hit[:80]}\"). Press the resume hotkey when it's dealt with.")
+            if self.mode == "full":
+                self.end_full("a real-money window appeared")
+            self.on_event(f"LOCKED: a payment-looking window is open (\"{hit[:80]}\"). Press resume when it's dealt with.")
         if self.locked:
             raise Refused(f"A purchase/payment window is showing (\"{self.locked[:80]}\"). I'm locked until Noah deals with it and resumes me. Ask Noah.", 423)
         now = self.clock()
@@ -129,7 +241,10 @@ class Controller:
         if len(self._recent) >= self.max_per_minute:
             raise Refused("Too many actions this minute - slow down.", 429)
         if self._recent and now - self._recent[-1] < self.min_gap:
-            raise Refused("Too fast - wait a moment between actions.", 429)
+            if not wait:
+                raise Refused("Too fast - wait a moment between actions.", 429)
+            self.sleep(self.min_gap - (now - self._recent[-1]))
+            now = self.clock()
         self._recent.append(now)
 
     def _window(self, wid):
@@ -138,9 +253,14 @@ class Controller:
                 return w
         raise Refused("That window isn't open any more. Call /windows (or take a new screenshot).", 404)
 
-    def _screen_point(self, wid, x, y):
-        w = self._window(wid)
-        shot = self.shots.get(wid)
+    def _bring_front(self, w):
+        if self.d.foreground_id() != w["id"]:
+            if not self.d.focus(w["id"]):
+                raise Refused("I couldn't bring that Studio window to the front. Ask Noah to click on it.")
+        self.active_window = w["id"]
+
+    def _screen_point(self, w, x, y):
+        shot = self.shots.get(w["id"])
         if not shot:
             raise Refused("Take a screenshot of this window first, so we agree on coordinates.")
         scale, rect = shot
@@ -156,26 +276,76 @@ class Controller:
         root = self.d.root_at(sx, sy)
         if not root or not root["studio"]:
             raise Refused("Something other than Roblox Studio is on top at that spot. I only click Studio.")
-        z = P.in_zone((sx, sy), root["title"], root["rect"], self.zones)
-        if z:
-            raise Refused("That spot is in a no-click zone Noah marked (e.g. Submit). Noah clicks that himself.")
+        if self.mode != "full":
+            z = P.in_zone((sx, sy), root["title"], root["rect"], self.zones)
+            if z:
+                raise Refused("That spot is in a no-click zone Noah marked (e.g. Submit). Noah clicks that himself.")
         chain = self.d.element_chain(sx, sy) or []
-        bad = self.policy.blocked_click(chain)
+        bad = self.policy.blocked_click(chain, self.mode)
         if bad:
+            if self.mode == "full":
+                raise Refused(f"That's \"{bad[:60]}\" - even in Full Access I never touch prices, sales, buying Robux/Premium or deleting (Noah's hard blocks).")
             raise Refused(f"That's \"{bad[:60]}\" - I never click submit/upload/buy/pay/confirm/publish/OK/save/delete buttons. Tell Noah it's ready for him to check and click.")
-        return chain[0][0] if chain else None
+        return chain, root
+
+    def _spend_check(self, chain):
+        """Full Access: count Robux-spending clicks against the budget, before they happen."""
+        if self.mode != "full":
+            return None
+        name = self.policy.spend_click(chain)
+        if not name:
+            return None
+        now = self.clock()
+        fee = P.robux_amount(self.d.popup_texts())
+        new_upload = self._upload is None or now - self._upload["at"] > SAME_UPLOAD_SECONDS
+        b, s = self.budget, self.spent
+        if new_upload:
+            if b["max_uploads"] and s["uploads"] >= b["max_uploads"]:
+                self.end_full("upload budget reached")
+                raise Refused(f"The Full Access budget is used up ({s['uploads']} uploads). I'm back in Normal mode - tell Noah.")
+            cost = fee if fee is not None else self.assumed_fee
+            if b["max_robux"] and s["robux"] + cost > b["max_robux"]:
+                self.end_full("Robux budget reached")
+                raise Refused(f"This would go over the Robux budget ({s['robux']} + {cost} > {b['max_robux']}). I'm back in Normal mode - tell Noah.")
+            s["uploads"] += 1
+            s["robux"] += cost
+            self._upload = {"at": now, "fee": cost, "fee_known": fee is not None}
+        else:
+            if fee is not None and not self._upload["fee_known"]:
+                # replace the assumed fee with the real one now that it's visible
+                new_total = s["robux"] - self._upload["fee"] + fee
+                if b["max_robux"] and new_total > b["max_robux"]:
+                    self.end_full("Robux budget reached")
+                    raise Refused(f"The fee ({fee} Robux) would go over the Robux budget. I'm back in Normal mode - tell Noah.")
+                s["robux"] = new_total
+                self._upload.update({"fee": fee, "fee_known": True})
+            self._upload["at"] = now
+        self.on_event(f"SPEND click \"{name}\" - {self.budget_text() or str(s['uploads']) + ' uploads'}")
+        return name
 
     # actions ------------------------------------------------------------------------------------
     def status(self):
+        self.tick()
+        left = self.time_left()
         return {
+            "mode": self.mode,
+            "full_access_time_left_s": left,
+            "full_access_budget": self.budget if self.mode == "full" else None,
+            "full_access_spent": self.spent if self.mode == "full" else None,
+            "hard_blocks": self.policy.hard_block_names(),
             "paused": self.paused,
             "locked": self.locked,
             "studio_in_front": self.d.studio_in_front(),
             "windows": self.d.studio_windows(),
-            "allowed_keys": sorted(P.ALLOWED_KEYS),
-            "never_clicks": self.policy.click_words + sorted(self.policy.exact),
+            "allowed_keys": "all except Windows/leave-Studio keys" + (" and Delete" if self.policy.hard.get("delete") else "")
+            if self.mode == "full" else sorted(P.ALLOWED_KEYS),
+            "never_clicks": (self.policy.click_words + sorted(self.policy.exact)) if self.mode == "normal" else self.policy.hard_block_names(),
             "no_click_zones": len(self.zones),
-            "rules": "Only Roblox Studio. Never Submit/Upload/Buy/Pay/Confirm/Publish/OK/Save/Delete, never Enter/Space/Delete keys, never prices or sales, never delete anything. Fill the form, then stop and tell Noah it's ready for him to check and submit. Stop and ask Noah at any payment, error or anything unexpected.",
+            "rules": (
+                "FULL ACCESS: you may click Submit and pay upload fees within the budget. Still never touch prices, sales, buying Robux/Premium, or delete anything (unless Noah unticked those). Stop and tell Noah about errors or anything unexpected."
+                if self.mode == "full" else
+                "NORMAL: Only Roblox Studio. Never Submit/Upload/Buy/Pay/Confirm/Publish/OK/Save/Delete, never Enter/Space/Delete keys, never prices or sales, never delete anything. Fill the form, then stop and tell Noah it's ready for him to check and submit. Stop and ask Noah at any payment, error or anything unexpected."
+            ),
         }
 
     def windows(self):
@@ -183,37 +353,70 @@ class Controller:
 
     def screenshot(self, wid, max_width=1600):
         with self._lock:
+            self.tick()
             if self.paused:
                 raise Refused("Noah has paused remote control.", 423)
             w = self._window(wid)
-            png, scale = self.d.capture(w["rect"], max(320, min(int(max_width), 4000)))
+            png, scale = self.d.capture(w["id"], w["rect"], max(320, min(int(max_width), 4000)))
             self.shots[wid] = (scale, tuple(w["rect"]))
+            self.active_window = wid
             return png, scale, w
+
+    def window_text(self, wid):
+        with self._lock:
+            self.tick()
+            if self.paused:
+                raise Refused("Noah has paused remote control.", 423)
+            w = self._window(wid)
+            scale = self.shots[wid][0] if wid in self.shots else 1.0
+            out = []
+            for e in self.d.window_elements(wid) or []:
+                l, t, r, b = e.get("rect") or (0, 0, 0, 0)
+                item = {"type": e.get("type"), "name": e.get("name") or ""}
+                if e.get("value"):
+                    item["value"] = e["value"]
+                if e.get("automation_id"):
+                    item["id"] = e["automation_id"]
+                if r > l and b > t:
+                    item["x"] = round(((l + r) / 2 - w["rect"][0]) * scale)
+                    item["y"] = round(((t + b) / 2 - w["rect"][1]) * scale)
+                out.append(item)
+            return {"window": wid, "title": w["title"], "scale": scale,
+                    "note": "x/y = centre of each control in screenshot pixels" + ("" if wid in self.shots else " (no screenshot yet: scale 1)"),
+                    "elements": out}
 
     def focus(self, wid):
         with self._lock:
-            self._guard("focus")
-            self._window(wid)
-            ok = self.d.focus(wid)
-            self.on_event(f"focus window {wid}: {'ok' if ok else 'failed'}")
-            return {"ok": bool(ok)}
+            self._guard()
+            w = self._window(wid)
+            self._bring_front(w)
+            self.on_event(f"focus window {wid}")
+            return {"ok": True}
 
-    def click(self, wid, x, y, button="left", double=False):
+    def click(self, wid, x, y, button="left", double=False, wait=False):
         if button not in ("left", "right"):
             raise Refused("button must be left or right.", 400)
         with self._lock:
-            self._guard("click")
-            sx, sy = self._screen_point(wid, x, y)
-            name = self._check_point(sx, sy)
+            self._guard(wait)
+            w = self._window(wid)
+            sx, sy = self._screen_point(w, x, y)
+            self._bring_front(w)
+            chain, root = self._check_point(sx, sy)
+            name = chain[0][0] if chain else None
+            spend = self._spend_check(chain)
+            if self.mode == "full":
+                self._full_log({"action": "click", "button": button, "double": bool(double), "x": x, "y": y, "clicked": name, "spend": spend}, w)
             self.d.click(sx, sy, button, bool(double))
             self.on_event(f"{'double-' if double else ''}{button} click at ({x},{y}) in window {wid}" + (f" on \"{name}\"" if name else ""))
-            return {"ok": True, "clicked": name}
+            return {"ok": True, "clicked": name, "spend": spend}
 
-    def scroll(self, wid, x, y, clicks):
+    def scroll(self, wid, x, y, clicks, wait=False):
         clicks = max(-20, min(20, int(clicks)))
         with self._lock:
-            self._guard("scroll")
-            sx, sy = self._screen_point(wid, x, y)
+            self._guard(wait)
+            w = self._window(wid)
+            sx, sy = self._screen_point(w, x, y)
+            self._bring_front(w)
             root = self.d.root_at(sx, sy)
             if not root or not root["studio"]:
                 raise Refused("Something other than Roblox Studio is on top at that spot.")
@@ -221,31 +424,161 @@ class Controller:
             self.on_event(f"scroll {clicks} at ({x},{y}) in window {wid}")
             return {"ok": True}
 
-    def type_text(self, text):
+    def _target_window(self, wid):
+        wid = wid if wid is not None else self.active_window
+        if wid is None:
+            front = [w for w in self.d.studio_windows() if w.get("foreground")]
+            if not front:
+                raise Refused("Say which window (take a screenshot of it first).")
+            return front[0]
+        return self._window(int(wid))
+
+    def type_text(self, text, wid=None, wait=False):
         if not isinstance(text, str) or not text:
             raise Refused("Nothing to type.", 400)
         if len(text) > P.MAX_TEXT:
             raise Refused(f"Text too long (max {P.MAX_TEXT} characters).", 400)
         with self._lock:
-            self._guard("type")
+            self._guard(wait)
+            w = self._target_window(wid)
+            self._bring_front(w)
             if not self.d.studio_in_front():
-                raise Refused("Roblox Studio isn't the window in front, so I won't type. Click inside Studio first.")
+                raise Refused("Roblox Studio isn't the window in front, so I won't type.")
+            if self.mode == "full":
+                self._full_log({"action": "type", "text": text[:200]}, w)
             self.d.paste(text)
             preview = text.replace("\n", " ")[:50]
             self.on_event(f"typed \"{preview}\"" + ("…" if len(text) > 50 else ""))
             return {"ok": True}
 
-    def key(self, key):
+    def key(self, key, wid=None, wait=False):
+        self.tick()  # a Full Access that just ended must not decide this key
         k = P.normalize_key(key)
-        if k not in P.ALLOWED_KEYS:
+        if not self.policy.key_allowed(k, self.mode):
+            if self.mode == "full":
+                raise Refused(f"Key \"{key}\" isn't allowed (Windows keys, leaving Studio" + (", Delete" if self.policy.hard.get("delete") else "") + ").", 400)
             raise Refused(f"Key \"{key}\" isn't allowed. Allowed: {', '.join(sorted(P.ALLOWED_KEYS))}. (Never Enter or Space.)", 400)
         with self._lock:
-            self._guard("key")
+            self._guard(wait)
+            w = self._target_window(wid)
+            self._bring_front(w)
             if not self.d.studio_in_front():
                 raise Refused("Roblox Studio isn't the window in front, so I won't press keys.")
+            spend = None
+            if self.mode == "full" and k.split("+")[-1] in ("enter", "space"):
+                # Enter/Space press the focused/default button - count it like a click on it.
+                spend = self._spend_check([("submit", "Button")]) if self._focus_may_spend(w) else None
+                self._full_log({"action": "key", "key": k, "spend": spend}, w)
+            elif self.mode == "full":
+                self._full_log({"action": "key", "key": k}, w)
             self.d.press(k)
             self.on_event(f"key {k}")
-            return {"ok": True}
+            return {"ok": True, "spend": spend}
+
+    def _focus_may_spend(self, w):
+        # We can't see which button Enter will press, so in a window offering Submit/Pay/etc.
+        # Enter counts as a possible spend (conservative: it uses up budget, never overspends).
+        names = [e.get("name") or "" for e in (self.d.window_elements(w["id"]) or []) if e.get("type") == "Button"]
+        return any(self.policy.spend_click([(n, "Button")]) for n in names)
+
+    def select(self, wid, label, option, at=None, wait=False):
+        if not option:
+            raise Refused("Say which option to pick.", 400)
+        self.tick()
+        with self._lock:
+            self._guard(wait)
+            w = self._window(wid)
+            self._bring_front(w)
+            bad = self.policy.blocked_click([(option, "ListItem")], self.mode) or self.policy.blocked_click([(label or "", "ComboBox")], self.mode)
+            if bad:
+                raise Refused(f"\"{bad}\" isn't something I'm allowed to choose.")
+            r = self.d.select_uia(wid, label, option)
+            if r:
+                self.on_event(f"selected \"{r['chosen']}\" in \"{label}\" (UI Automation)")
+                return {"ok": True, "chosen": r["chosen"], "method": "uia"}
+            if not at:
+                raise Refused(f"I couldn't find the \"{label}\" list through Windows. Send its position too (\"at\": [x, y] from your screenshot) and I'll open it and find \"{option}\" by reading the screen.")
+            return self._select_ocr(w, option, at)
+
+    def _select_ocr(self, w, option, at):
+        before = {x["id"] for x in self.d.studio_windows()}
+        sx, sy = self._screen_point(w, at[0], at[1])
+        chain, _ = self._check_point(sx, sy)
+        self.d.click(sx, sy, "left", False)
+        self.sleep(0.4)
+        popups = [x for x in self.d.studio_windows() if x["id"] not in before]
+        area = popups[0]["rect"] if popups else w["rect"]
+        scroll_at = (((area[0] + area[2]) // 2, (area[1] + area[3]) // 2) if popups else (sx, sy + 120))
+        want = option.strip().lower()
+        for _ in range(15):
+            found = self.d.ocr(area)
+            if found is None:
+                self.d.press("escape")
+                raise Refused("Windows OCR isn't available on this PC, so I can't read the list. Use click + scroll instead.")
+            hit = next(((t, r) for t, r in found if t.strip().lower() == want), None) or \
+                next(((t, r) for t, r in found if t.strip().lower().startswith(want)), None)
+            if hit:
+                text, (l, t, r, b) = hit
+                cx, cy = (l + r) // 2, (t + b) // 2
+                self._check_point(cx, cy)
+                self.d.click(cx, cy, "left", False)
+                self.on_event(f"selected \"{text}\" (read from the screen)")
+                return {"ok": True, "chosen": text, "method": "ocr"}
+            self.d.scroll(scroll_at[0], scroll_at[1], -3)
+            self.sleep(0.25)
+        self.d.press("escape")
+        raise Refused(f"I couldn't find \"{option}\" in that list (scrolled 15 times).")
+
+    BATCH_ACTIONS = ("click", "type", "key", "scroll", "select", "wait", "focus")
+
+    def batch(self, steps, shot=None):
+        if not isinstance(steps, list) or not steps:
+            raise Refused("steps must be a non-empty list.", 400)
+        if len(steps) > MAX_BATCH_STEPS:
+            raise Refused(f"At most {MAX_BATCH_STEPS} steps per batch.", 400)
+        results = []
+        stopped = None
+        with self._lock:
+            for i, st in enumerate(steps):
+                a = (st or {}).get("action")
+                try:
+                    if a == "click":
+                        r = self.click(int(st.get("window", self.active_window or 0)), st["x"], st["y"], st.get("button", "left"), st.get("double", False), wait=True)
+                    elif a == "type":
+                        r = self.type_text(st.get("text"), st.get("window"), wait=True)
+                    elif a == "key":
+                        r = self.key(st.get("key"), st.get("window"), wait=True)
+                    elif a == "scroll":
+                        r = self.scroll(int(st.get("window", self.active_window or 0)), st["x"], st["y"], st.get("clicks", -3), wait=True)
+                    elif a == "select":
+                        r = self.select(int(st.get("window", self.active_window or 0)), st.get("label"), st.get("option"), st.get("at"), wait=True)
+                    elif a == "focus":
+                        r = self.focus(int(st["window"]))
+                    elif a == "wait":
+                        secs = max(0.0, min(5.0, float(st.get("seconds", 0.5))))
+                        self.sleep(secs)
+                        r = {"ok": True, "waited": secs}
+                    else:
+                        raise Refused(f"Unknown action \"{a}\". Use one of: {', '.join(self.BATCH_ACTIONS)}.", 400)
+                    results.append({"step": i + 1, "action": a, **r})
+                except Refused as e:
+                    results.append({"step": i + 1, "action": a, "ok": False, "refused": str(e)})
+                    stopped = i + 1
+                    break
+                except (KeyError, TypeError, ValueError) as e:
+                    results.append({"step": i + 1, "action": a, "ok": False, "error": f"bad step: {e}"})
+                    stopped = i + 1
+                    break
+            out = {"ok": stopped is None, "stopped_at_step": stopped, "results": results}
+            shot = shot or {}
+            sw = shot.get("window", self.active_window)
+            if sw is not None and not self.paused:
+                try:
+                    png, scale, w = self.screenshot(int(sw), int(shot.get("max_width", 1600)))
+                    out["screenshot"] = {"window": w["id"], "title": w["title"], "scale": scale, "png_base64": base64.b64encode(png).decode()}
+                except Refused as e:
+                    out["screenshot_error"] = str(e)
+            return out
 
     def upload_list(self):
         data = self._load_json("upload_list.json", None)
@@ -279,7 +612,7 @@ def make_handler(controller, token):
     token_b = token.encode()
 
     class Handler(BaseHTTPRequestHandler):
-        server_version = "SecretCoStudioControl/1"
+        server_version = "SecretCoStudioControl/2"
 
         def log_message(self, fmt, *args):  # keep the console clean; actions are logged by Controller
             log.debug("%s %s", self.address_string(), fmt % args)
@@ -305,7 +638,7 @@ def make_handler(controller, token):
 
         def _body(self):
             n = int(self.headers.get("Content-Length") or 0)
-            if n > 64 * 1024:
+            if n > 256 * 1024:
                 raise Refused("Request too big.", 413)
             raw = self.rfile.read(n) if n else b"{}"
             try:
@@ -342,6 +675,8 @@ def make_handler(controller, token):
                 elif url.path == "/screenshot":
                     png, scale, w = controller.screenshot(int(q["window"]), int(q.get("max_width", 1600)))
                     self._send(200, png, "image/png", {"X-Scale": f"{scale:.6f}", "X-Window-Title": json.dumps(w["title"])})
+                elif url.path == "/text":
+                    self._send(200, controller.window_text(int(q["window"])))
                 elif url.path == "/list":
                     self._send(200, controller.upload_list())
                 elif url.path == "/client":
@@ -366,9 +701,13 @@ def make_handler(controller, token):
                 elif path == "/scroll":
                     self._send(200, controller.scroll(int(b["window"]), b["x"], b["y"], b.get("clicks", -3)))
                 elif path == "/type":
-                    self._send(200, controller.type_text(b.get("text")))
+                    self._send(200, controller.type_text(b.get("text"), b.get("window")))
                 elif path == "/key":
-                    self._send(200, controller.key(b.get("key")))
+                    self._send(200, controller.key(b.get("key"), b.get("window")))
+                elif path == "/select":
+                    self._send(200, controller.select(int(b["window"]), b.get("label"), b.get("option"), b.get("at")))
+                elif path == "/batch":
+                    self._send(200, controller.batch(b.get("steps"), b.get("shot")))
                 elif path == "/done":
                     self._send(200, controller.mark_done(b.get("title")))
                 else:

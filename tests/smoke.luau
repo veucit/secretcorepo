@@ -1459,9 +1459,14 @@ clickEasy("Preview on dummy")
 local prig = Methods.FindFirstChild(Workspace, "SecretCo UGC Preview")
 check(prig and Methods.FindFirstChild(prig, "PreviewItem") ~= nil, "preview on dummy")
 
--- Upload step
+-- Upload step. A stray object like the one in Grok Bot's upload test
+-- ("...Handle.hair" is not part of the approved schema) is cleaned before the item is readied.
+local stray = InstanceLib.new("SpecialMesh")
+stray.Name = "hair"
+stray.Parent = item1.Handle
 selection = {}
 clickEasy("Get next item ready")
+check(Methods.FindFirstChild(item1.Handle, "hair") == nil, "Get next item ready removes objects outside Roblox's upload schema")
 local easyTitle = inEasy(function(d)
 	return Methods.IsA(d, "TextBox") and string.find(d.PlaceholderText, "Title / helper list", 1, true) ~= nil
 end)

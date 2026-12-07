@@ -166,7 +166,7 @@ class WindowsDriver:
                 win32gui.ShowWindow(window_id, win32con.SW_RESTORE)
         except Exception:  # noqa: BLE001
             pass
-        for how in (self._focus_plain, self._focus_attached, self._focus_after_alt):
+        for how in (self._focus_plain, self._focus_attached, self._focus_after_input):
             try:
                 how(window_id)
             except Exception:  # noqa: BLE001
@@ -196,13 +196,13 @@ class WindowsDriver:
                 u.AttachThreadInput(me, other, False)
 
     @staticmethod
-    def _focus_after_alt(hwnd):
-        # a key press from this program counts as "the user's last input", which unlocks focus.
-        # Alt down/up alone does nothing in the window in front.
+    def _focus_after_input(hwnd):
+        # Input from this program counts as "the user's last input", which unlocks focus. Use a key
+        # no program uses (0xE8 is unassigned), never Alt: Alt opens menu bars in other apps.
         u = ctypes.windll.user32
-        VK_MENU, KEYUP = 0x12, 0x0002
-        u.keybd_event(VK_MENU, 0, 0, 0)
-        u.keybd_event(VK_MENU, 0, KEYUP, 0)
+        VK_UNASSIGNED, KEYUP = 0xE8, 0x0002
+        u.keybd_event(VK_UNASSIGNED, 0, 0, 0)
+        u.keybd_event(VK_UNASSIGNED, 0, KEYUP, 0)
         u.SetForegroundWindow(hwnd)
 
     def popup_texts(self):

@@ -1102,6 +1102,45 @@ class FillItemTests(unittest.TestCase):
         lefts = [c for c in clicks(d) if c[3] == "left" and c[2] < 600]
         self.assertEqual(lefts[0][1:3], ((1750 + 1910) // 2, (342 + 362) // 2))  # deeper row first: the Accessory
 
+    def test_screen_reading_skips_the_plugins_list_and_covered_text(self):
+        self._two_rows()
+        d = self.d
+        d.explorer_rows = lambda name: []
+        d.selected_row = None
+        d.named_elements = lambda name: []
+        d.ocr = lambda rect: [
+            ("3. " + ITEM["title"], (40, 400, 300, 416)),   # the plugin's own list button
+            ("✓ " + ITEM["title"], (40, 430, 300, 446)),
+            (ITEM["title"], (1300, 500, 1460, 516)),        # under Studio Control's window
+        ]
+        base = d.root_at
+        d.root_at = lambda x, y: ({"id": 777, "title": "Secret Co Studio Control", "rect": [1200, 0, 1600, 900],
+                                   "studio": False, "own": True} if x >= 1200 else base(x, y))
+        r = self.c.fill_item(ITEM["title"])
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["detail"], "no_row")
+        self.assertEqual([c for c in clicks(d) if c[2] in (408, 438, 508)], [])  # none of them clicked
+
+    def test_screen_is_only_read_with_studio_in_front(self):
+        self._two_rows()
+        d = self.d
+        d.explorer_rows = lambda name: []
+        d.selected_row = None
+        read = []
+        d.ocr = lambda rect: read.append(rect) or []
+        d.front = False
+        r = self.c.fill_item(ITEM["title"])
+        self.assertFalse(r["ok"])
+        self.assertEqual(read, [])
+        self.assertNotIn(("key", "apps"), d.actions)
+
+    def test_ocr_mixups_still_match_the_title(self):
+        from studiocontrol import fillitem as F
+        self.assertTrue(F._same_text("Vx Test Hair (0riginal)", "Vx Test Hair (Original)"))
+        self.assertTrue(F._same_text("Vx TestHair (Original)", "Vx Test Hair (Original)"))
+        self.assertFalse(F._same_text("3. Vx Test Hair (Original)", "Vx Test Hair (Original)"))
+        self.assertFalse(F._same_text("Vx Test Hair (Black)", "Vx Test Hair (Original)"))
+
     def test_no_explorer_rows_and_no_ocr_says_so(self):
         self._two_rows()
         self.d.explorer_rows = lambda name: []

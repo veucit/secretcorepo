@@ -205,8 +205,13 @@ def _pick_row(ctl, item, note):
     for cand in _rank_rows(rows, item.get("path")):
         rr = cand["rect"]
         b.command("deselect", item["title"], item=item["id"])
-        ctl._bring_front(main)
-        ctl._click_screen((rr[0] + rr[2]) // 2, (rr[1] + rr[3]) // 2, "left", False, main)
+        from .server import Refused  # here, not at the top: server imports this module
+        try:
+            ctl._bring_front(main)
+            ctl._click_screen((rr[0] + rr[2]) // 2, (rr[1] + rr[3]) // 2, "left", False, main)
+        except Refused as e:  # e.g. something else covers that spot: try the next row
+            seen.append(f"y={(rr[1] + rr[3]) // 2}: not clicked ({e})")
+            continue
         ctl.sleep(0.3)
         res = b.command("is_selected", item["title"], item=item["id"])
         if res.get("ok"):
@@ -322,12 +327,18 @@ def _open_menu(ctl, r, item, row, main, note):
                 ctl.sleep(0.3)
             ctl._click_screen(cx, cy, "right", False, main)
         else:
-            if not ctl.d.studio_in_front():  # keys go to the window in front: only ever Studio
-                tried.append(f"{how}: skipped, Studio isn't in front")
-                continue
             if can_deselect:  # the row must be the selected one (the right-click above selects it)
                 b.command("select", item["title"], item=item["id"])
                 ctl.sleep(0.3)
+            # checked right before the key (the plugin call above can take seconds): keys go to the
+            # window in front, which must be Studio's main window
+            try:
+                ctl._bring_front(main)
+            except Exception:  # noqa: BLE001
+                pass
+            if not ctl.d.studio_in_front() or ctl.d.foreground_id() != main["id"]:
+                tried.append(f"{how}: skipped, Studio's main window isn't in front")
+                continue
             ctl.d.press("apps")
         menu = _menu_with_submenu(ctl, r, main, note, how)
         if menu:
@@ -355,11 +366,20 @@ def _loose(t):
     return "".join(ch for ch in (t or "").lower() if ch.isalnum())
 
 
+_OCR_SAME = str.maketrans({"0": "o", "1": "i", "l": "i", "|": "i", "!": "i"})
+
+
+def _ocr_key(t):
+    """Lowercase, no spaces, and the letters OCR mixes up made equal (0/O, 1/l/I)."""
+    return "".join((t or "").lower().split()).translate(_OCR_SAME)
+
+
 def _same_text(seen, want):
-    """OCR reads "(Original)" as "(0riginal)" or drops a space now and then."""
-    import difflib
-    a, b = _loose(seen), _loose(want)
-    return bool(a) and (a == b or (len(b) >= 6 and difflib.SequenceMatcher(None, a, b).ratio() >= 0.9))
+    """The whole OCR line is the title: OCR may read "(Original)" as "(0riginal)" or add/drop a
+    space, but nothing else may be on the line. So the plugin's own list ("3. <title>", "✓ <title>")
+    is never taken for an Explorer row."""
+    a, b = _ocr_key(seen), _ocr_key(want)
+    return bool(a) and a == b
 
 
 def _overlaps(a, b):
@@ -383,6 +403,17 @@ def _screen_rows(ctl, item, note):
     ctl.sleep(0.8)
     b.command("deselect", item["title"], item=item["id"])
     ctl.sleep(0.6)
+    # the screen is read as it looks: Studio must be in front, or this reads (say) Claude Code's
+    # window, which shows the title too
+    from .server import Refused
+    try:
+        ctl._bring_front(main)
+    except Refused:
+        return []
+    ctl.sleep(0.4)
+    if not ctl.d.studio_in_front():
+        note("Studio didn't come to the front, so I can't read its Explorer")
+        return []
     lines = ctl.d.ocr(main["rect"])
     if lines is None:
         return None
@@ -397,6 +428,9 @@ def _screen_rows(ctl, item, note):
             continue  # "Name  <title>": a Properties row
         if any(_overlaps(rect, k) for k in known):
             continue  # Windows knows this text: it isn't the Explorer's (whose rows Windows can't see)
+        top = ctl.d.root_at((rect[0] + rect[2]) // 2, int(cy))
+        if not top or top.get("own") or top.get("id") != main["id"]:
+            continue  # another window (Studio Control, a pop-up) is on top of that spot
         rows.append({"rect": [rect[0], rect[1] - 2, rect[2], rect[3] + 2], "ancestors": []})
     note(f"read the screen: {len(rows)} row(s) called \"{item['title']}\" outside the Properties panel")
     return rows

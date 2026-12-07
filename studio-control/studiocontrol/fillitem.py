@@ -164,21 +164,21 @@ def _pick_row(ctl, item, note):
             return rows[0]["rect"], None
         return None, ("no_selection", "nothing is selected in Studio's Explorer (turn on the plugin's Grok Bot mode, or select the item)")
 
-    # 1. the plugin selected it: is that true right now?
-    res = b.command("is_selected", item["title"], item=item["id"])
     rows = ctl.d.explorer_rows(item["title"]) if hasattr(ctl.d, "explorer_rows") else []
-    selected_row = ctl.d.explorer_selected()
-    if res.get("ok") and selected_row:
-        return selected_row, None  # Windows can see the highlighted row too
     if not rows:
-        return None, ("no_row", f"the plugin says: {res.get('message')}, but I can't see a row called \"{item['title']}\" "
-                                "in the Explorer (is the Explorer open and the item scrolled into view?)")
-    # 2. Same-named rows (e.g. the item's folder and the Accessory): click each until the plugin
-    #    confirms Studio has exactly this Accessory selected.
+        sel = ctl.d.explorer_selected()  # Windows sees a highlighted row in the Explorer pane
+        if sel and b.command("is_selected", item["title"], item=item["id"]).get("ok"):
+            return sel, None
+        return None, ("no_row", f"I can't see a row called \"{item['title']}\" in the Explorer pane "
+                                "(is the Explorer open and the item scrolled into view?)")
+    # Click each same-named Explorer row (e.g. the item's folder and the Accessory) until the plugin
+    # confirms Studio has exactly this Accessory selected. The selection is cleared first, so a click
+    # that lands somewhere else (like the Properties panel) can't look like a match.
     main = _main(ctl)
     seen = []
     for cand in _rank_rows(rows, item.get("path")):
         rr = cand["rect"]
+        b.command("deselect", item["title"], item=item["id"])
         ctl._bring_front(main)
         ctl._click_screen((rr[0] + rr[2]) // 2, (rr[1] + rr[3]) // 2, "left", False, main)
         ctl.sleep(0.3)
@@ -242,9 +242,13 @@ def _open_dialog(ctl, r, item, note):
             waited += 0.4
             menu = ctl.d.find_menu_item(r["menu_item"])
         if not menu:
+            offered = ctl.d.menu_items() if hasattr(ctl.d, "menu_items") else []
             ctl.d.press("escape")
-            last = ("no_menu_item", "the right-click menu had no \"Save to Roblox\" item (is the selected thing the Accessory, not its folder or Handle?)")
+            last = ("no_menu_item", "the right-click menu had no \"Save to Roblox\" item"
+                    + (f" (it offered: {', '.join(offered[:12])})" if offered else " (no menu appeared)")
+                    + f"; I right-clicked at x={(row[0] + row[2]) // 2}, y={(row[1] + row[3]) // 2}")
             continue
+        note("the right-click menu has \"Save to Roblox\"")
         ctl._click_screen((menu[0] + menu[2]) // 2, (menu[1] + menu[3]) // 2, "left", False, main)
         note("clicked \"Save to Roblox...\" in the right-click menu")
 

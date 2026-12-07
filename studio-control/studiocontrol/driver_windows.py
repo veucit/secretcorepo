@@ -343,6 +343,56 @@ class WindowsDriver:
             return None
         return max(wins, key=lambda w: (w["rect"][2] - w["rect"][0]) * (w["rect"][3] - w["rect"][1]))
 
+    _PANE_TYPES = ("Pane", "Window", "Group", "Custom", "Tab", "TabItem", "Document")
+
+    @staticmethod
+    def _ancestor_names(info, limit=40):
+        names, cur = [], info.parent
+        while cur is not None and len(names) < limit:
+            names.append((cur.name or "").strip().lower())
+            cur = cur.parent
+        return names
+
+    def _explorer_trees(self, win):
+        """Only the Explorer pane's tree(s). Properties rows are TreeItems too (its Name row shows the
+        item's name), so a tree inside a pane called Properties is never used."""
+        trees = []
+        try:
+            for pane in win.descendants():
+                info = pane.element_info
+                if (info.name or "").strip().lower() == "explorer" and info.control_type in self._PANE_TYPES:
+                    trees += [t for t in pane.descendants(control_type="Tree")]
+        except Exception:  # noqa: BLE001
+            trees = []
+        if not trees:  # couldn't find the pane by name: every tree that isn't inside Properties
+            for t in win.descendants(control_type="Tree"):
+                names = [(t.element_info.name or "").strip().lower()] + self._ancestor_names(t.element_info)
+                if not any(n.startswith("properties") for n in names):
+                    trees.append(t)
+        out, seen = [], set()
+        for t in trees:
+            k = t.element_info.runtime_id
+            k = tuple(k) if isinstance(k, (list, tuple)) else id(t)
+            if k not in seen:
+                seen.add(k)
+                out.append(t)
+        return out
+
+    def menu_items(self):
+        """Names in any open context menu (to say what the menu offered)."""
+        main = self._main_window()
+        names = []
+        for w in self.studio_windows():
+            if main and w["id"] == main["id"]:
+                continue
+            try:
+                for mi in self.desk.window(handle=w["id"]).descendants(control_type="MenuItem"):
+                    if mi.element_info.name:
+                        names.append(mi.element_info.name)
+            except Exception:  # noqa: BLE001
+                continue
+        return names[:30]
+
     def explorer_selected(self):
         """Screen rect of the selected row in Studio's Explorer, or None."""
         main = self._main_window()
@@ -350,7 +400,7 @@ class WindowsDriver:
             return None
         try:
             win = self.desk.window(handle=main["id"])
-            for tree in win.descendants(control_type="Tree"):
+            for tree in self._explorer_trees(win):
                 for item in tree.descendants(control_type="TreeItem"):
                     try:
                         if item.is_selected():
@@ -372,7 +422,7 @@ class WindowsDriver:
         want = (name or "").strip().lower()
         try:
             win = self.desk.window(handle=main["id"])
-            for tree in win.descendants(control_type="Tree"):
+            for tree in self._explorer_trees(win):
                 for item in tree.descendants(control_type="TreeItem"):
                     try:
                         if (item.element_info.name or "").strip().lower() != want:

@@ -146,8 +146,11 @@ def get_json(url, key, path):
     return json.loads(call(url, key, "GET", path)[2])
 
 
-def post(url, key, path, body):
-    return json.loads(call(url, key, "POST", path, body)[2])
+LONG_TIMEOUT = 240  # fill-item / wait can take a minute or more on the PC
+
+
+def post(url, key, path, body, timeout=30):
+    return json.loads(call(url, key, "POST", path, body, timeout=timeout)[2])
 
 
 def pick_window(conf, url, key, given):
@@ -330,7 +333,7 @@ def main(argv=None):
             for st in steps or []:
                 if st.get("action") in ("click", "scroll", "select") and "window" not in st and conf.get("window") is not None:
                     st["window"] = conf["window"]
-            r = post(url, key, "/batch", {"steps": steps, "shot": shot})
+            r = post(url, key, "/batch", {"steps": steps, "shot": shot}, timeout=LONG_TIMEOUT)
             for res in r["results"]:
                 extra = res.get("refused") or res.get("error") or (f"\"{res['clicked']}\"" if res.get("clicked") else "") or res.get("chosen") or ""
                 print(f"step {res['step']:>2} {res['action']:<7} {'ok' if res.get('ok') else 'STOPPED'} {extra}")
@@ -348,7 +351,7 @@ def main(argv=None):
                 for p in it.get("problems") or []:
                     print(f"    ! {p}")
         elif a.cmd == "fill-item":
-            r = post(url, key, "/fill-item", {"title": a.title, "submit": a.submit})
+            r = post(url, key, "/fill-item", {"title": a.title, "submit": a.submit}, timeout=LONG_TIMEOUT)
             print(("OK " if r["ok"] else "STOPPED ") + f"({r['stage']}" + (f", {r['detail']}" if r.get("detail") else "") + f"): {r['message']}")
             if not r["ok"]:
                 for st in r.get("steps") or []:
@@ -372,7 +375,7 @@ def main(argv=None):
             wid = a.window if a.window is not None else conf.get("window")
             if wid is not None:
                 body["window"] = wid
-            r = post(url, key, "/wait", body)
+            r = post(url, key, "/wait", body, timeout=LONG_TIMEOUT)
             print(f"{r['reason']} after {r['waited_s']:.1f}s" + (f": {r['matched']}" if r.get("matched") else ""))
             save_shot(conf, r)
         elif a.cmd == "list":

@@ -684,6 +684,8 @@ class PluginBridge:
             ok = it is not None and (cmd["op"] != "prep" or it.get("status") == "Ready")
             if cmd["op"] in ("select", "prep") and ok:
                 self.selected = it.get("id")
+            if cmd["op"] == "deselect" and self.selected is not False:
+                self.selected = None
             if cmd["op"] == "is_selected" and self.selected is not False:
                 ok = ok and self.selected == it.get("id")
             msg = "ready" if ok else "needs fix"
@@ -926,6 +928,24 @@ class FillItemTests(unittest.TestCase):
         self.assertEqual(r["detail"], "wrong_selection")
         self.assertIn("none selected the Accessory", r["message"])
         self.assertFalse([c for c in clicks(self.d) if c[3] == "right"])  # never opened a menu on the wrong row
+
+    def test_click_that_misses_the_explorer_does_not_count(self):
+        # Grok Bot's 3rd report: the click landed on Properties' Name row; the item was still selected
+        # from prep, so the old check passed. Now the selection is cleared before each click.
+        self._two_rows()
+        self.d.on_click = lambda x, y, button: None  # clicks select nothing in the Explorer
+        r = self.c.fill_item(ITEM["title"])
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["detail"], "wrong_selection")
+        self.assertIn(("deselect", ITEM["title"]), self.plugin_log)
+        self.assertFalse([c for c in clicks(self.d) if c[3] == "right"])
+
+    def test_menu_without_save_to_roblox_says_what_it_offered(self):
+        self.d.menu = None
+        self.d.menu_items = lambda: ["Cut", "Copy", "Rename"]
+        r = self.c.fill_item(ITEM["title"])
+        self.assertEqual(r["detail"], "no_menu_item")
+        self.assertIn("it offered: Cut, Copy, Rename", r["message"])
 
     def test_duplicate_titles_need_the_id(self):
         twin = dict(ITEM, id="item-8", path=["Workspace", "Other", ITEM["title"]])

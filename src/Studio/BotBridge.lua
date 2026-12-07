@@ -9,6 +9,7 @@
 	  - runs the commands Studio Control asks for (by id, or by title when it's unique):
 	      select         select the item in Studio (the Explorer shows it)
 	      is_selected    is exactly this Accessory selected right now? (fill-item checks before opening)
+	      deselect       clear the selection (so fill-item can tell whether its click selected the item)
 	      prep           clean it for Roblox's upload check, check it, select it if Ready
 	      mark_uploaded  mark it uploaded (same as the Mark uploaded button)
 	Every change is one undo step. Nothing is ever deleted except what the upload cleanup
@@ -190,6 +191,9 @@ function BotBridge:run(cmd): (boolean, string, any)
 		Selection:Set({ e.accessory })
 		local ok, msg = onlySelected(e.accessory)
 		return ok, msg, { id = self:idFor(e.accessory), path = pathOf(e.accessory) }
+	elseif cmd.op == "deselect" then
+		Selection:Set({})
+		return true, "nothing selected", nil
 	elseif cmd.op == "is_selected" then
 		local ok, msg = onlySelected(e.accessory)
 		return ok, msg, { id = self:idFor(e.accessory), path = pathOf(e.accessory) }

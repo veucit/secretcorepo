@@ -264,7 +264,7 @@ function EasyMode.fix(item: ItemResult, fixId: string, s, limits)
 	elseif fixId == "texts" then
 		Recolor.applyTexts(s, limits)
 	elseif fixId == "thumbnail" then
-		Thumbnail.apply(acc, s.attachment, s.thumbnail)
+		Thumbnail.apply(acc, s.attachment, HairTypes.camera(s.hairType, s.thumbnail))
 	elseif fixId == "attach" and handle then
 		AccessoryBuilder.ensureAttachment(handle, s.attachment)
 		AccessoryBuilder.setAccessoryType(acc, s.typeKey)

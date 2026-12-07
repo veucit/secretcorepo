@@ -357,6 +357,9 @@ function EasyScreen.build(app, page)
 	-- 6. Preview & tweak ------------------------------------------------------------------------
 	local tweakSec = C.section(page, "6. Check it on a dummy (optional)")
 	local function afterTweak()
+		if screen.refreshThumbs then
+			pcall(screen.refreshThumbs) -- bigger/smaller/turn change the framing: redo ours
+		end
 		results = EasyMode.check(s, app:limits())
 		screen.renderResults()
 		local master = app:master()
@@ -493,7 +496,9 @@ function EasyScreen.build(app, page)
 		pauseThumb = false,
 		made = 0,
 		picker = nil :: any,
-		autoThumbs = setmetatable({}, { __mode = "k" }),
+		pickerSeq = 0, -- each picker gets a number so Studio Control never reads an old one's result
+		autoThumbs = setmetatable({}, { __mode = "k" }), -- [accessory] = { cfg, value } we wrote
+		onDummy = false, -- this run put the master on the dummy (so a moved dummy hair is Noah's)
 	}
 	local function setStage(stage: string, message: string)
 		batch.stage = stage
@@ -557,16 +562,45 @@ function EasyScreen.build(app, page)
 		return moved or turned or resized
 	end
 
-	local function applyThumbs(): number
+	local function camValue(cfg: Instance?): any
+		local v = cfg and cfg:FindFirstChildWhichIsA("CFrameValue")
+		return if v then (v :: CFrameValue).Value else nil
+	end
+
+	-- still the thumbnail we made (not replaced or edited by Noah or Roblox's tool)?
+	local function isAutoThumb(acc: Accessory): boolean
+		local rec = batch.autoThumbs[acc]
+		local cfg = acc:FindFirstChild(Thumbnail.CONFIG_NAME)
+		return rec ~= nil and cfg ~= nil and rec.cfg == cfg and rec.value == camValue(cfg)
+	end
+
+	local function rememberThumbs()
+		for _, acc in colorItems() do
+			local cfg = acc:FindFirstChild(Thumbnail.CONFIG_NAME)
+			if cfg then
+				batch.autoThumbs[acc] = { cfg = cfg, value = camValue(cfg) }
+			end
+		end
+	end
+
+	-- onlyOurs: leave a thumbnail Noah made or changed alone
+	local function applyThumbs(onlyOurs: boolean?): number
 		local preset = thumbPreset()
 		local n = 0
 		for _, acc in colorItems() do
+			if onlyOurs and not isAutoThumb(acc) then
+				continue
+			end
 			if Thumbnail.apply(acc, s.attachment, preset) then
-				batch.autoThumbs[acc] = acc:FindFirstChild(Thumbnail.CONFIG_NAME)
+				local cfg = acc:FindFirstChild(Thumbnail.CONFIG_NAME)
+				batch.autoThumbs[acc] = { cfg = cfg, value = camValue(cfg) }
 				n += 1
 			end
 		end
 		return n
+	end
+	screen.refreshThumbs = function()
+		return applyThumbs(true)
 	end
 
 	local function finish(extra: string?)
@@ -596,7 +630,7 @@ function EasyScreen.build(app, page)
 		end
 		for _, acc in candidates do
 			local cfg = acc:FindFirstChild(Thumbnail.CONFIG_NAME)
-			if cfg and batch.autoThumbs[acc] ~= cfg and table.find(items, acc) then
+			if cfg and not isAutoThumb(acc) and table.find(items, acc) then
 				ref = acc
 				break
 			end
@@ -621,7 +655,7 @@ function EasyScreen.build(app, page)
 		end
 		local note = nil
 		Util.record("Use this fit for every color", function()
-			if dummyMoved(master) then
+			if batch.onDummy and dummyMoved(master) then
 				local ok, err = Preview.applyPlacement(master, app:fitSettings())
 				note = if ok then "Used the hair's position on the dummy." else err
 			end
@@ -658,11 +692,14 @@ function EasyScreen.build(app, page)
 			return
 		end
 		batch.made = #results
+		rememberThumbs() -- Make everything's thumbnails are ours
+		batch.onDummy = false
 		if batch.pauseFit then
 			local master = app:master()
 			local rig = Preview.ensureRig(s.bodyScale)
 			if master and rig then
 				Preview.show(master, app:fitSettings())
+				batch.onDummy = true
 				local item = Preview.getPreviewItem()
 				Selection:Set({ item or rig })
 			end
@@ -683,7 +720,13 @@ function EasyScreen.build(app, page)
 			if batch.picker and batch.picker.state == "open" then
 				return false, "A file picker is already open in Studio.", nil
 			end
-			batch.picker = { kind = if op == "pick_mesh" then "mesh" else "textures", state = "open", files = {} }
+			batch.pickerSeq += 1
+			batch.picker = {
+				kind = if op == "pick_mesh" then "mesh" else "textures",
+				state = "open",
+				files = {},
+				seq = batch.pickerSeq,
+			}
 			local picker = batch.picker
 			task.spawn(function()
 				local files, err
@@ -721,7 +764,7 @@ function EasyScreen.build(app, page)
 				end
 				picker.state = "done"
 			end)
-			return true, "The file picker is opening in Studio.", nil
+			return true, "The file picker is opening in Studio.", { pickerSeq = picker.seq }
 		elseif op == "batch_start" then
 			if batch.stage == "making" or batch.stage == "fitting" then
 				return false, "A run is already going.", nil

@@ -1691,6 +1691,36 @@ local firstCam = Methods.FindFirstChild(Methods.FindFirstChild(bobItems[1].acces
 check(firstCam and firstCam.Value == CFrame.new(0.5, 0.25, -3), "every color got the same thumbnail camera")
 local okI, inspect = bot:run({ op = "inspect_thumb", item = bot:idFor(official) })
 check(okI and string.find(inspect, "ThumbnailCameraValue (CFrameValue)", 1, true) ~= nil, "inspect_thumb shows the thumbnail's parts")
+local fitAfter = FitterM.readFit(bobItems[1].accessory, "HairAttachment")
+local fitNow = FitterM.readFit(Store.getMaster("Bob"), "HairAttachment")
+check(
+	fitAfter
+		and math.abs(fitAfter.offset.y - fitNow.offset.y) < 1e-6
+		and math.abs(fitNow.offset.y - masterFit.offset.y) > 1e-3,
+	"a run without the fit pause uses its own fit (the old moved dummy hair doesn't override it)"
+)
+
+-- Noah edits the thumbnail camera in place (same instance, new value): that's his, it's used
+local okRun3 = bot:run({ op = "batch_start", args = { pause_fit = false, pause_thumb = true } })
+check(okRun3 and bot:snapshot().easy.stage == "awaiting_thumb", "third run pauses for the thumbnail")
+bobItems = {}
+for _, e in Store.listItems() do
+	if e.style == "Bob" then
+		table.insert(bobItems, e)
+	end
+end
+local inPlace = Methods.FindFirstChild(Methods.FindFirstChild(bobItems[1].accessory, "ThumbnailConfiguration"), "ThumbnailCameraValue")
+inPlace.Value = CFrame.new(-0.4, 0.1, -2.5)
+selection = { bobItems[1].accessory }
+bot:run({ op = "continue" })
+einfo = bot:snapshot().easy
+check(string.find(einfo.message, "Used your thumbnail", 1, true) ~= nil, "an in-place thumbnail edit counts as Noah's: " .. einfo.message)
+local otherCam = Methods.FindFirstChild(Methods.FindFirstChild(bobItems[2].accessory, "ThumbnailConfiguration"), "ThumbnailCameraValue")
+check(otherCam and otherCam.Value == CFrame.new(-0.4, 0.1, -2.5), "...and copied to the other colors")
+
+local _, _, p1 = bot:run({ op = "pick_mesh" })
+local _, _, p2 = bot:run({ op = "pick_textures" })
+check(p1 and p2 and p2.pickerSeq == p1.pickerSeq + 1 and bot:snapshot().easy.picker.seq == p2.pickerSeq, "each file picker has its own number")
 
 bot.http = fakeHttp
 local oldGen = bot.gen

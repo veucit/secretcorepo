@@ -492,7 +492,13 @@ function BotBridge:tick(gen: number?): boolean
 		if type(info) == "table" then
 			item = { status = info.status, problems = info.problems, id = info.id, path = info.path }
 		end
-		post(self, "/plugin/result", { id = cmd.id, ok = ok == true, message = tostring(message), item = item })
+		post(self, "/plugin/result", {
+			id = cmd.id,
+			ok = ok == true,
+			message = tostring(message),
+			item = item,
+			picker_seq = if type(info) == "table" then info.pickerSeq else nil,
+		})
 	end
 	if changed and self.deps.onChange then
 		pcall(self.deps.onChange)

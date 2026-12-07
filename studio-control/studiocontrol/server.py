@@ -886,6 +886,8 @@ class Controller:
             res = self.bridge.command("pick_" + ("mesh" if kind == "mesh" else "textures"), "", timeout=10)
             if not res.get("ok"):
                 raise Refused("The plugin couldn't open the picker: " + str(res.get("message")))
+            seq = res.get("picker_seq")
+            want_kind = "mesh" if kind == "mesh" else "textures"
             dlg, waited = None, 0.0
             while dlg is None and waited < 15:
                 self.sleep(0.3)
@@ -894,28 +896,40 @@ class Controller:
             if dlg is None:
                 raise Refused("Studio's file picker didn't open (or Windows can't see it). Ask Noah to look at Studio.")
             self.on_event(f"pick: filling Studio's file picker ({len(picked)} file(s) from {real})")
-            if kind == "mesh":
+            if kind == "mesh" or len(picked) == 1:
                 ok = self.d.file_dialog_submit(dlg["id"], picked[0][1])
             else:
-                ok = self.d.file_dialog_submit(dlg["id"], real)  # go to the folder
-                self.sleep(0.8)
+                # Full paths, each in quotes: Windows takes them whatever folder the picker is showing.
+                names = " ".join(f'"{p}"' for _, p, _ in picked)
+                ok = self.d.file_dialog_submit(dlg["id"], names)
+            def gone(limit):
+                waited = 0.0
+                while waited < limit:
+                    self.sleep(0.3)
+                    waited += 0.3
+                    if not any(w["id"] == dlg["id"] for w in self.d.studio_windows()):
+                        return True
+                return False
+
+            closed = ok and gone(10 if kind == "mesh" or len(picked) == 1 else 4)
+            if ok and not closed and kind != "mesh" and len(picked) > 1:
+                # Older pickers don't take several full paths: go to the folder, then the names.
+                ok = self.d.file_dialog_submit(dlg["id"], real)
+                self.sleep(1.0)
                 names = " ".join(f'"{n}"' for n, _, _ in picked)
                 ok = ok and self.d.file_dialog_submit(dlg["id"], names)
-            closed, waited = False, 0.0
-            while waited < 10:
-                self.sleep(0.3)
-                waited += 0.3
-                if not any(w["id"] == dlg["id"] for w in self.d.studio_windows()):
-                    closed = True
-                    break
+                closed = ok and gone(10)
             if not ok or not closed:
                 self.d.file_dialog_cancel(dlg["id"])
                 raise Refused("Studio's file picker didn't take the files (it's cancelled now). Check the names and try again.")
             picker, waited = None, 0.0
             while waited < 30:
                 picker = (self.bridge.easy or {}).get("picker") or {}
-                if picker.get("state") in ("done", "cancelled", "error"):
+                mine = picker.get("kind") == want_kind and (seq is None or picker.get("seq") == seq)
+                if mine and picker.get("state") in ("done", "cancelled", "error"):
                     break
+                if not mine:
+                    picker = {}
                 self.sleep(0.5)
                 waited += 0.5
             loaded = picker.get("files") or [] if picker else []

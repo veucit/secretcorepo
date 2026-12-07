@@ -161,6 +161,32 @@ return function(t)
 				expect(m).to.be.near(0.8, 1e-3)
 			end
 		end)
+		it("frames exactly at wide angles and steep pitches too", function()
+			local c, sz = { x = 0.2, y = 1, z = -0.3 }, { x = 2.1, y = 3.4, z = 1.9 }
+			for _, case in {
+				{ fov = 70, yaw = 28, pitch = 10 },
+				{ fov = 90, yaw = 28, pitch = 10 },
+				{ fov = 90, yaw = 150, pitch = 40 },
+				{ fov = 32, yaw = 20, pitch = 89 },
+				{ fov = 60, yaw = 0, pitch = -89 },
+			} do
+				local p = { yaw = case.yaw, pitch = case.pitch, zoom = 1, fov = case.fov, fill = 0.8 }
+				local eye, aim = ThumbnailMath.frame(c, sz, p)
+				local umin, umax, vmin, vmax, m = math.huge, -math.huge, math.huge, -math.huge, 0
+				for _, q in ThumbnailMath.project(c, sz, eye, aim, case.fov) do
+					umin, umax = math.min(umin, q.u), math.max(umax, q.u)
+					vmin, vmax = math.min(vmin, q.v), math.max(vmax, q.v)
+					m = math.max(m, math.abs(q.u), math.abs(q.v))
+				end
+				expect((umin + umax) / 2).to.be.near(0, 1e-3)
+				expect((vmin + vmax) / 2).to.be.near(0, 1e-3)
+				expect(m).to.be.near(0.8, 2e-3)
+				-- never straight down: the camera's "up" is the same one Roblox's lookAt picks
+				local look = { x = aim.x - eye.x, y = aim.y - eye.y, z = aim.z - eye.z }
+				local len = math.sqrt(look.x ^ 2 + look.y ^ 2 + look.z ^ 2)
+				expect(math.abs(look.y / len) < 0.999).to.equal(true)
+			end
+		end)
 		it("lift moves the hair up or down in the picture", function()
 			local c, sz = { x = 0, y = 0, z = 0 }, { x = 2, y = 4, z = 2 }
 			local p = { yaw = 0, pitch = 0, zoom = 1, fov = 32, fill = 0.8, lift = -0.06 }

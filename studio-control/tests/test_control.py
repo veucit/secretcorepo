@@ -1869,18 +1869,27 @@ class PickTests(unittest.TestCase):
             def connected(self):
                 return True
 
+            seq = 0
+            kind = None
+
             def command(self, op, title, timeout=8.0, wait=None, item=None, args=None):
                 test.typed.append(("op", op))
                 test.d.wins.append({"id": 700, "title": "Open", "rect": [300, 200, 1100, 700]})
-                return {"ok": True, "message": "opening"}
+                self.seq += 1
+                self.kind = op[len("pick_"):]
+                return {"ok": True, "message": "opening", "picker_seq": self.seq}
         self.b = Bridge()
+        self.takes_full_paths = True
 
         def submit(hwnd, text):
             self.typed.append(("typed", text))
-            if text.startswith('"') or text.lower().endswith(".obj"):
-                names = [t for t in text.split('"') if t.strip()] if text.startswith('"') else [os.path.basename(text)]
-                self.d.wins = [w for w in self.d.wins if w["id"] != 700]
-                self.b.easy = {"picker": {"state": "done", "files": [{"name": n} for n in names]}}
+            parts = [t for t in text.split('"') if t.strip()] if text.startswith('"') else [text]
+            full = all(os.path.isabs(t) for t in parts)
+            if os.path.isdir(text) or (len(parts) > 1 and full and not self.takes_full_paths):
+                return True  # the picker just goes to that folder / ignores it
+            self.d.wins = [w for w in self.d.wins if w["id"] != 700]
+            self.b.easy = {"picker": {"state": "done", "kind": self.b.kind, "seq": self.b.seq,
+                                      "files": [{"name": os.path.basename(n)} for n in parts]}}
             return True
         self.d.is_file_dialog = lambda hwnd: hwnd == 700
         self.d.file_dialog_submit = submit
@@ -1891,13 +1900,34 @@ class PickTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_textures_folder_then_names(self):
+    def test_textures_full_quoted_paths(self):
         r = self.c.pick_files("textures", self.hair, all_files=True)
         self.assertTrue(r["ok"], r)
         self.assertEqual([f["name"] for f in r["files"]], ["bob_black.png", "bob_pink_pastel.png"])  # not notes.txt
-        self.assertEqual(self.typed[1:], [("typed", os.path.realpath(self.hair)),
-                                          ("typed", '"bob_black.png" "bob_pink_pastel.png"')])
+        real = os.path.realpath(self.hair)
+        self.assertEqual(self.typed[1:], [("typed", f'"{os.path.join(real, "bob_black.png")}" '
+                                                    f'"{os.path.join(real, "bob_pink_pastel.png")}"')])
         self.assertEqual(len(r["loaded"]), 2)
+
+    def test_textures_fall_back_to_folder_then_names(self):
+        self.takes_full_paths = False
+        r = self.c.pick_files("textures", self.hair, all_files=True)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.typed[-2:], [("typed", os.path.realpath(self.hair)),
+                                           ("typed", '"bob_black.png" "bob_pink_pastel.png"')])
+
+    def test_an_old_pickers_result_is_not_taken(self):
+        self.b.easy = {"picker": {"state": "done", "kind": "textures", "seq": 99, "files": [{"name": "old.png"}]}}
+        submit = self.d.file_dialog_submit
+
+        def closes_without_answer(hwnd, text):
+            submit(hwnd, text)
+            self.b.easy = {"picker": {"state": "done", "kind": "mesh", "seq": self.b.seq, "files": [{"name": "x"}]}}
+            return True
+        self.d.file_dialog_submit = closes_without_answer
+        r = self.c.pick_files("textures", self.hair, ["bob_black.png"])
+        self.assertFalse(r["ok"], r)  # a mesh picker's answer isn't the texture picker's
+        self.assertEqual(r["loaded"], [])
 
     def test_one_mesh(self):
         r = self.c.pick_files("mesh", self.hair, ["bob.obj"])

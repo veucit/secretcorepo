@@ -33,9 +33,14 @@ function ThumbnailMath.getBuiltIn(name: string): Preset?
 	return nil
 end
 
+-- Steepest camera angle: straight down (or up) has no "up" in the picture, and Roblox's lookAt
+-- and our framing would pick different ones.
+ThumbnailMath.MAX_PITCH = 85
+
 -- Unit vector from the item center toward the camera.
 function ThumbnailMath.direction(yawDeg: number, pitchDeg: number): Vec3
-	local yaw, pitch = math.rad(yawDeg), math.rad(pitchDeg)
+	local m = ThumbnailMath.MAX_PITCH
+	local yaw, pitch = math.rad(yawDeg), math.rad(math.clamp(pitchDeg, -m, m))
 	return {
 		x = math.sin(yaw) * math.cos(pitch),
 		y = math.sin(pitch),
@@ -153,8 +158,10 @@ function ThumbnailMath.frame(center: Vec3, size: Vec3, preset: Preset): (Vec3, V
 	local function eyeAt(a, r)
 		return { x = a.x + d.x * r, y = a.y + d.y * r, z = a.z + d.z * r }
 	end
-	-- centre and fill depend on each other (perspective), so settle both together
-	for _ = 1, 60 do
+	-- centre and fill depend on each other (perspective), so settle both together. Half steps:
+	-- at a wide angle a full step overshoots (near corners swing more than far ones).
+	local best, bestErr = { aim = aim, dist = dist }, math.huge
+	for _ = 1, 400 do
 		local pts = ThumbnailMath.project(center, size, eyeAt(aim, dist), aim, preset.fov)
 		local umin, umax, vmin, vmax = math.huge, -math.huge, math.huge, -math.huge
 		for _, q in pts do
@@ -163,19 +170,24 @@ function ThumbnailMath.frame(center: Vec3, size: Vec3, preset: Preset): (Vec3, V
 		end
 		local du, dv = (umin + umax) / 2, (vmin + vmax) / 2
 		local m = math.max(umax - du, vmax - dv) -- half the picture the box takes, once centred
-		if math.abs(du) < 1e-9 and math.abs(dv) < 1e-9 and math.abs(m - fill) < 1e-9 then
+		local err = math.max(math.abs(du), math.abs(dv), math.abs(m - fill))
+		if err == err and err < bestErr then
+			best, bestErr = { aim = aim, dist = dist }, err
+		end
+		if err < 1e-9 or umin ~= umin then
 			break
 		end
-		local k = dist * t
+		local k = dist * t * 0.5
 		aim = {
 			x = aim.x + (right.x * du + up.x * dv) * k,
 			y = aim.y + (right.y * du + up.y * dv) * k,
 			z = aim.z + (right.z * du + up.z * dv) * k,
 		}
 		if m > 0 then
-			dist *= m / fill
+			dist *= math.sqrt(m / fill)
 		end
 	end
+	aim, dist = best.aim, best.dist -- the closest it got (exact for any normal camera)
 	-- lift: the hair sits higher (+) or lower (-) in the picture, so the camera aims the other way
 	local lift = (preset.lift or 0) * size.y
 	aim = { x = aim.x - up.x * lift, y = aim.y - up.y * lift, z = aim.z - up.z * lift }

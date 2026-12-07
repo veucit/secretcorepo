@@ -85,6 +85,15 @@ KNOWN_KEYS = {
 CLICKABLE_TYPES = {"Button", "SplitButton", "Hyperlink", "MenuItem", "CheckBox", "RadioButton", "TabItem", "ListItem"}
 
 # Words that mark a click as spending Robux in Full Access (counted against the budget).
+_FEE_RE = re.compile(r"^\W{0,2}(\d{1,3}(?:[,.]\d{3})*|\d{1,6})\W{0,2}$")
+
+
+def fee_number(text):
+    """A bare Robux amount ("80", "R$ 80" read as "80", "1,000") - the upload fee button's only text."""
+    m = _FEE_RE.match((text or "").strip())
+    return int(re.sub(r"[,.]", "", m.group(1))) if m else None
+
+
 SPEND_WORDS = ["submit", "upload", "buy", "purchase", "pay", "confirm", "checkout", "create"]
 
 # Clicking a row in a tree/list is safe whatever the row is called (an item named "Buzz Cut Black"

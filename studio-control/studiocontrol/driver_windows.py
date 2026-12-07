@@ -722,6 +722,10 @@ class WindowsDriver:
         except Exception:  # noqa: BLE001
             return None
 
+    def ocr_spot(self, rect):
+        """A small strip around a click spot (the safety check in Studio-drawn pop-ups)."""
+        return self.ocr(rect)
+
     async def _ocr(self, img, rect, scale=1.0):
         writer = DataWriter()
         writer.write_bytes(img.tobytes("raw", "BGRA"))  # Windows OCR wants BGRA8 (or Gray8)

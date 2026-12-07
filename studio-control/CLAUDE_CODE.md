@@ -44,7 +44,7 @@ For each item:
 
    **Many items:** `./studioctl.exe run-all` does `fill-item` for every Ready item in turn and
    prints one JSON line per item, with each step's time. Without `--submit` it waits for Noah to
-   submit each one (and marks it done when Roblox says it worked) before starting the next. With
+   submit each one (and marks it uploaded when Roblox says it worked) before starting the next. With
    `--submit` (Full Access only) it submits them all within the budget. It stops at the first
    problem: tell Noah that message. Give it a long timeout (600000 ms) and run it again to go on.
 4. **If `fill-item` says STOPPED**, the message starts with the step it stopped at (for example
@@ -74,7 +74,8 @@ screenshot.
 - `select "Creator" "Secret Co"` picks a dropdown option by name.
 - Studio draws some windows itself (the right-click menu, Asset Configuration), so `text` can't
   see their words. For those, `click --at-ocr "Save to Roblox" --window ID` reads the screen and
-  clicks that text in one call (add `--nth 2` if it's there twice), and
+  clicks that text in one call (add `--nth 2` if it's there twice). The Robux number on the fee
+  button counts as Submit, so it's refused in normal mode. And
   `wait --ocr "Validation Succeeded" --window ID --timeout 120` waits until that text shows.
 - `windows` lists the windows. Pop-ups such as Save to Roblox are often their own window, so use
   `text --window ID` or `shot --window ID` for that one.

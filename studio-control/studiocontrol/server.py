@@ -11,6 +11,7 @@ for it, on purpose.
   GET  /text?window=ID              the window's controls/text via UI Automation
   POST /focus     {"window": ID}
   POST /click     {"window": ID, "x": .., "y": .., "button": "left"|"right", "double": false}
+  POST /await-upload {"window": DIALOG, "timeout": 60}   after fill-item: wait for Roblox's answer
   POST /click-text {"window": ID, "text": "Save to Roblox", "nth": null}   OCR the window, click that text
   POST /scroll    {"window": ID, "x": .., "y": .., "clicks": -3}
   POST /type      {"text": "...", "window": ID?}
@@ -93,6 +94,7 @@ class Controller:
         self.max_per_minute = int(s.get("max_actions_per_minute", 180))
         self.assumed_fee = int(s.get("assumed_upload_fee_robux", 750))
         self.fee_hint = None  # the fee fill-item read off the screen (Studio-drawn windows)
+        self.pending_uploads = {}  # upload window id -> what fill-item saw there, for /await-upload
         self.state_dir = state_dir
         outer = on_event or (lambda text: None)
         self.recent_events = collections.deque(maxlen=40)
@@ -349,6 +351,9 @@ class Controller:
                 raise Refused("That spot is in a no-click zone Noah marked (e.g. Submit). Noah clicks that himself.")
         chain = self.d.element_chain(sx, sy) or []
         studio = bool(root.get("studio"))
+        # A pop-up Studio draws itself (e.g. Asset Configuration) may only give Windows its frame's
+        # name, so read its words too. The main window's panels are left alone.
+        drawn = studio and "roblox studio" not in (root.get("title") or "").lower()
         if not any((n or "").strip() for n, _ in chain[:5]):
             # Windows can't tell what's under the mouse (e.g. a panel Studio draws itself). Read the
             # words around the spot instead, so a nameless Submit/Buy button is still never clicked.
@@ -358,8 +363,12 @@ class Controller:
                     raise Refused("I can't tell what's at that spot (Windows doesn't name it and screen reading isn't available), "
                                   "so in Normal mode I won't click it. Use `text`/`shot` to find a named control, or ask Noah.")
             else:
-                near = [(t, "Button") for t, r in seen if t and abs(((r[1] + r[3]) // 2) - sy) <= 22]
-                chain = near + chain
+                chain = self._words_at(seen, sx, sy, drawn) + chain
+        elif drawn and not any((n or "").strip() and ct not in ("Window", "Pane") for n, ct in chain[:5]) \
+                and hasattr(self.d, "ocr_spot"):
+            seen = self.d.ocr_spot([sx - 160, sy - 22, sx + 160, sy + 22])
+            if seen:
+                chain = self._words_at(seen, sx, sy, drawn) + chain
         bad = self.policy.blocked_click(chain, self.mode, studio=studio)
         if not bad and chain and chain[0][1] == "Button" and len(chain) > 1:
             # OCR words come first as pseudo-buttons: check each of them too
@@ -375,6 +384,18 @@ class Controller:
             raise Refused(f"That's \"{bad[:60]}\" - I never click submit/upload/buy/pay/confirm/publish/OK/save/delete buttons. Tell Noah it's ready for him to check and click.")
         return chain, root
 
+    def _words_at(self, seen, sx, sy, drawn):
+        """Words read around a click spot, as pseudo-buttons for the safety rules. In a Studio-drawn
+        pop-up, a bare number under the mouse is the upload fee button ("80" by a Robux icon): Submit."""
+        near = [(t, "Button") for t, r in seen if t and abs(((r[1] + r[3]) // 2) - sy) <= 22]
+        fee = [P.fee_number(t) for t, r in seen if P.fee_number(t) is not None
+               and r[0] - 30 <= sx <= r[2] + 30 and abs(((r[1] + r[3]) // 2) - sy) <= 22]
+        if fee and drawn:
+            near = [("Submit", "Button")] + near
+            if self.mode == "full" and self.fee_hint is None:
+                self.fee_hint = fee[0]  # for _spend_check; _click_screen puts the old value back
+        return near
+
     def _spend_check(self, chain):
         """Full Access: count Robux-spending clicks against the budget, before they happen."""
         if self.mode != "full":
@@ -386,10 +407,11 @@ class Controller:
         fee = P.robux_amount(self.d.popup_texts())
         if fee is None and self.fee_hint is not None:  # read off the screen by fill-item
             fee = self.fee_hint
-        # A Submit followed by its fee confirmation is ONE upload: at most 2 follow-up clicks within
+        # A Submit followed by its fee confirmation is ONE upload: at most ONE follow-up click within
         # SAME_UPLOAD_SECONDS of the first one (the window doesn't slide, so it can't be stretched).
+        # Anything more counts as another upload: counting too much is safe, too little is not.
         new_upload = (self._upload is None or now - self._upload["at"] > SAME_UPLOAD_SECONDS
-                      or self._upload.get("merged", 0) >= 2)
+                      or self._upload.get("merged", 0) >= 1)
         b, s = self.budget, self.spent
         if new_upload:
             if b["max_uploads"] and s["uploads"] >= b["max_uploads"]:
@@ -495,9 +517,13 @@ class Controller:
         spend_as: fill-item says "this is the Submit button" so it always counts, even if unnamed."""
         if self.paused:
             raise Refused("Noah has paused remote control.", 423)
-        chain, root = self._check_point(sx, sy)
-        name = chain[0][0] if chain else None
-        spend = self._spend_check(([(spend_as, "Button")] if spend_as else []) + chain)
+        hint = self.fee_hint
+        try:
+            chain, root = self._check_point(sx, sy)
+            name = chain[0][0] if chain else None
+            spend = self._spend_check(([(spend_as, "Button")] if spend_as else []) + chain)
+        finally:
+            self.fee_hint = hint
         if self.mode == "full":
             self._full_log({"action": "click", "button": button, "double": bool(double), "screen": [sx, sy], "clicked": name, "spend": spend}, w)
         self.d.click(sx, sy, button, bool(double))
@@ -557,14 +583,23 @@ class Controller:
                 hits = [hits[int(nth) - 1]]
             t, r = hits[0]
             sx, sy = (r[0] + r[2]) // 2, (r[1] + r[3]) // 2
-            # the words I read are what the AI asked for: hold them to the same rules as a named button
-            bad = self.policy.blocked_click([(t, "Button")], self.mode, studio=True)
+            # the words I read are what the AI asked for: hold them to the same rules as a named button.
+            # A bare number in a Studio-drawn window is the upload fee button, i.e. Submit.
+            fee = P.fee_number(t) if "roblox studio" not in (w.get("title") or "").lower() else None
+            as_name = "Submit" if fee is not None else t
+            bad = self.policy.blocked_click([(as_name, "Button")], self.mode, studio=True)
             if bad:
                 if self.mode == "full":
                     raise Refused(f"That's \"{bad[:60]}\" - even in Full Access I never touch prices, sales, buying Robux/Premium or deleting (Noah's hard blocks).")
                 raise Refused(f"That's \"{bad[:60]}\" - I never click submit/upload/buy/pay/confirm/publish/OK/save/delete buttons. Tell Noah it's ready for him to check and click.")
-            pays = t if self.mode == "full" and self.policy.spend_click([(t, "Button")]) else None
-            name, spend = self._click_screen(sx, sy, button, bool(double), w, spend_as=pays)
+            pays = as_name if self.mode == "full" and self.policy.spend_click([(as_name, "Button")]) else None
+            old_hint = self.fee_hint
+            if fee is not None:
+                self.fee_hint = fee
+            try:
+                name, spend = self._click_screen(sx, sy, button, bool(double), w, spend_as=pays)
+            finally:
+                self.fee_hint = old_hint
             self.on_event(f"{'double-' if double else ''}{button} click on \"{t}\" (read from the screen) in window {w['id']}")
             return {"ok": True, "clicked": name or t, "read": t, "spend": spend,
                     "at": [sx - w["rect"][0], sy - w["rect"][1]], "window": w["id"]}
@@ -769,7 +804,9 @@ class Controller:
     def items(self):
         """Every item as cheap text: from the plugin's AI helper mode if it's on, else the list."""
         if self.bridge and self.bridge.connected():
-            return {"source": "plugin", "selected": self.bridge.selected, "items": self.bridge.items}
+            done = self.done
+            items = [dict(i, done=True) if (i.get("title") or "").strip().lower() in done else i for i in self.bridge.items]
+            return {"source": "plugin", "selected": self.bridge.selected, "items": items}
         data = self.upload_list()
         return {"source": "upload list (turn on the plugin's AI helper mode for live status)", "items": data["items"]}
 
@@ -781,6 +818,37 @@ class Controller:
             if self.paused:
                 raise Refused("Noah has paused remote control.", 423)
             return fillitem.run(self, title, bool(submit), stop_at_confirm=bool(stop_at_confirm))
+
+    def await_upload(self, wid, timeout=60):
+        """After fill-item left a form (or the Pay & Submit question) for Noah: wait for Roblox's
+        answer. Only what appeared since fill-item finished counts. On success the item is marked
+        uploaded (plugin + done list). result: uploaded / error / closed / waiting / paused."""
+        try:
+            wid = int(wid)
+        except (TypeError, ValueError):
+            raise Refused("Say which upload window (the \"dialog\" fill-item gave).", 400) from None
+        rec = self.pending_uploads.get(wid)
+        if rec is None:
+            raise Refused("fill-item didn't leave that window waiting for an upload.", 404)
+        timeout = max(1.0, min(float(timeout), 120.0))
+        waited = 0.0
+        while waited < timeout:
+            if self.paused:
+                return {"result": "paused", "waited_s": waited}
+            got, said = fillitem.result_pass(self, rec)
+            if got == "uploaded":
+                self.pending_uploads.pop(wid, None)
+                fillitem.mark_uploaded(self, rec["item"])
+                self.on_event(f"uploaded: {rec['item']['title']} ({said[:60]})")
+                return {"result": "uploaded", "text": said, "title": rec["item"]["title"], "waited_s": waited}
+            if got == "error":
+                return {"result": "error", "texts": said, "title": rec["item"]["title"], "waited_s": waited}
+            if got == "closed":
+                self.pending_uploads.pop(wid, None)
+                return {"result": "closed", "title": rec["item"]["title"], "waited_s": waited}
+            self.sleep(1.0)
+            waited += 1.0
+        return {"result": "waiting", "title": rec["item"]["title"], "waited_s": waited}
 
     def wait_for(self, wid=None, texts=None, change=True, timeout=30, shot=False, ocr=None):
         """Block until the window changes, one of `texts` appears (or, read off the screen, one of
@@ -868,10 +936,17 @@ class Controller:
             })
         return {"group": data.get("group"), "items": items, "note": "Prices are not yours to set. Never set prices or put anything on sale."}
 
-    def mark_done(self, title):
+    def mark_done(self, title, plugin=False):
+        """plugin=True (the `done` command): also tick Uploaded on the plugin's item, so it isn't
+        listed as Ready again."""
         t = (title or "").strip().lower()
         if not t:
             raise Refused("Give the item's title.", 400)
+        if plugin and self.bridge and self.bridge.connected():
+            hit = self.bridge.find(title)
+            if hit:
+                self.bridge.command("mark_uploaded", hit["title"], item=hit.get("id"))
+                t = (hit.get("title") or t).strip().lower()
         with self._state:
             self.done.add(t)
             done = sorted(self.done)
@@ -1053,7 +1128,9 @@ def make_handler(controller, token, view_key=None):
                 elif path == "/wait":
                     self._send(200, controller.wait_for(b.get("window"), b.get("texts"), b.get("change", True), b.get("timeout", 30), b.get("shot", False), b.get("ocr")))
                 elif path == "/done":
-                    self._send(200, controller.mark_done(b.get("title")))
+                    self._send(200, controller.mark_done(b.get("title"), plugin=True))
+                elif path == "/await-upload":
+                    self._send(200, controller.await_upload(b.get("window"), b.get("timeout", 60)))
                 else:
                     self._send(404, {"ok": False, "error": "Unknown path."})
 

@@ -1633,6 +1633,27 @@ selection = { accHandle }
 clickEasy("Use selected hair")
 check(easyLabel("✓ Vx Test Hair") ~= nil and easyLabel("✓ Handle") == nil, "a selected Handle gives its Accessory's name")
 
+-- a hair inside the plugin's own items: built from an in-memory copy of THAT part (review fixes)
+local EasyModeM = requireModule(rootScript.Studio.EasyMode)
+local ourRoot = Store.getRoot(true)
+local innerHair = InstanceLib.new("MeshPart")
+innerHair.Name = "Handle"
+innerHair.Parent = ourRoot
+local srcInner = { kind = "part", part = innerHair, name = "Bob" }
+local kept1 = EasyModeM.resolveMesh(srcInner, { style = "Bob" }, {})
+check(kept1 ~= nil and kept1 ~= innerHair and kept1.Parent == nil and innerHair.Parent == ourRoot,
+	"plugin-owned hair: a copy in memory, the original left where it was")
+check(srcInner.part == innerHair, "the selection still points at the original (so undo brings it back)")
+innerHair.Parent = nil
+check(EasyModeM.resolveMesh(srcInner, { style = "Bob" }, {}) == kept1, "after a rebuild removed it: its own copy is used")
+innerHair.Parent = ourRoot -- undo put it back
+check(EasyModeM.resolveMesh(srcInner, { style = "Bob" }, {}) ~= nil, "after undo the original works again")
+local goneHair = InstanceLib.new("MeshPart")
+goneHair.Parent = nil
+local okGone, errGone = EasyModeM.resolveMesh({ kind = "part", part = goneHair, name = "Bob" }, { style = "Bob" }, {})
+check(okGone == nil and errGone ~= nil, "another deleted hair with the same style name is not swapped for a stored copy")
+innerHair.Parent = nil
+
 -- Mode switch
 button("Advanced tools ▸").Activated:Fire()
 check(advancedHolder.Visible == true and easyHolder.Visible == false and settingsStore["SecretCoUGCSetup_v1_mode"] == "Advanced", "Advanced tools opens the tabs (remembered)")

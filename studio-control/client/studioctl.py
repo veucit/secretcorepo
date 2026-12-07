@@ -197,25 +197,19 @@ def post(url, key, path, body, timeout=30):
     return json.loads(call(url, key, "POST", path, body, timeout=timeout)[2])
 
 
-def _wait_for_noah(url, key, wid, limit):
-    """After a filled form (or an open Pay & Submit question): wait until Roblox says it worked.
-    Returns "uploaded", "closed" (the window went away without a success message) or "timeout"."""
+def _wait_for_noah(url, key, dialog, limit):
+    """After a filled form (or an open Pay & Submit question): wait for Roblox's answer. Studio
+    Control marks the item uploaded itself when it sees success. Returns (result, detail)."""
     start = time.time()
     while time.time() - start < limit:
-        try:
-            r = post(url, key, "/wait", {"window": wid, "texts": ["success", "uploaded", "submitted"],
-                                         "ocr": ["success", "uploaded", "submitted"], "change": False,
-                                         "timeout": min(120, max(1, limit - (time.time() - start)))},
-                     timeout=LONG_TIMEOUT)
-        except Refused:  # the window is gone already
-            return "closed"
-        if r["reason"] == "text":
-            return "uploaded"
-        if r["reason"] == "window closed":
-            return "closed"
-        if r["reason"] == "paused":
+        r = post(url, key, "/await-upload", {"window": dialog, "timeout": min(120, max(1, limit - (time.time() - start)))},
+                 timeout=LONG_TIMEOUT)
+        if r["result"] == "waiting":
+            continue
+        if r["result"] == "paused":
             raise Refused("Noah paused remote control.")
-    return "timeout"
+        return r["result"], r.get("text") or "; ".join(r.get("texts") or [])
+    return "timeout", ""
 
 
 def run_all(conf, url, key, a):
@@ -243,17 +237,20 @@ def run_all(conf, url, key, a):
         if r["stage"] == "submitted_unconfirmed":
             print(f"STOPPED: I submitted {it.get('title')} but didn't see Roblox confirm it. Check with Noah before going on.")
             return 2
-        if r["stage"] in ("filled", "confirm_open") and r.get("window") is not None:
+        if r["stage"] in ("filled", "confirm_open") and r.get("dialog") is not None:
             print(f"waiting for Noah to finish {it.get('title')} (up to {int(a.wait_each)} s)...")
             sys.stdout.flush()
-            got = _wait_for_noah(url, key, r["window"], a.wait_each)
+            got, said = _wait_for_noah(url, key, r["dialog"], a.wait_each)
             if got != "uploaded":
-                print(f"STOPPED: the upload window for {it.get('title')} " +
-                      ("closed without a success message" if got == "closed" else "is still open") +
-                      ". Check with Noah, mark it with `done` if it uploaded, then run run-all again.")
+                why = {"closed": "closed without a success message", "error": f"shows an error: {said}",
+                       "timeout": "is still open"}.get(got, got)
+                print(f"STOPPED: the upload window for {it.get('title')} {why}. Check with Noah, run "
+                      f"`done \"{it.get('title')}\"` if it did upload, then run run-all again.")
                 return 2
-            post(url, key, "/done", {"title": it.get("title")})
-            print(f"{it.get('title')}: uploaded, marked done")
+            print(f"{it.get('title')}: uploaded ({said[:60]}), marked uploaded")
+        elif r["stage"] in ("filled", "confirm_open"):
+            print(f"STOPPED: {it.get('title')} is waiting for Noah, but I don't know which window to watch.")
+            return 2
     print("all done")
     return 0
 

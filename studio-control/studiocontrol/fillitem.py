@@ -764,8 +764,10 @@ def _fill_by_screen(ctl, r, dlg, item, note, at, submit, steps, stop_at_confirm=
     msg = (f"\"{item['title']}\" is filled in the upload window (read off the screen). Noah: check Hair, Secret Co, "
            "the title and description, then click the Robux button yourself.")
     note(msg)
-    return {"ok": True, "stage": "filled", "message": msg, "window": dlg["id"], "steps": steps,
-            "ocr": _ocr_lines(ctl, dlg)}
+    out = {"ok": True, "stage": "filled", "message": msg, "window": dlg["id"], "dialog": dlg["id"], "steps": steps,
+           "ocr": _ocr_lines(ctl, dlg)}
+    watch_upload(ctl, r, item, dlg["id"])
+    return out
 
 
 _DIGITS = re.compile(r"^\D{0,2}(\d{1,3}(?:[,.]\d{3})*|\d+)\D{0,2}$")
@@ -783,6 +785,63 @@ def _fee_button(lines, dlg):
             continue
         return rc, int(re.sub(r"[,.]", "", m.group(1)))
     return None, None
+
+
+_PAY_Q = re.compile(r"pay\s*(&|and)\s*submit", re.I)
+
+
+def watch_upload(ctl, r, item, dlg_id):
+    """Remember the screen as it is now (the windows open, the words in the upload window), so a
+    later result check only counts what is NEW. Also registered so `/await-upload` can use it."""
+    wins = ctl.d.studio_windows()
+    rec = {"dlg": dlg_id, "item": dict(item), "recipe": r, "before": {w["id"] for w in wins}, "baseline": set()}
+    w = next((x for x in wins if x["id"] == dlg_id), None)
+    if w:
+        rec["baseline"] = ({_ocr_key(t) for t, _ in (ctl.d.ocr(w["rect"]) or [])} |
+                           {_ocr_key(t) for t in _texts(ctl, dlg_id, values=True)})
+    ctl.pending_uploads[dlg_id] = rec
+    return rec
+
+
+def _visible(ctl, w):
+    """Only read a window that is really showing (else OCR would read whatever covers it)."""
+    rc = w["rect"]
+    root = ctl.d.root_at((rc[0] + rc[2]) // 2, (rc[1] + rc[3]) // 2)
+    return bool(root) and root.get("id") == w["id"]
+
+
+def result_pass(ctl, rec):
+    """One look for the upload's result. Returns ("uploaded", text), ("error", [texts]),
+    ("closed", None) when the upload window went away without saying anything, or (None, None)."""
+    r = rec["recipe"]
+    wins = ctl.d.studio_windows()
+    dlg = next((w for w in wins if w["id"] == rec["dlg"]), None)
+    new = [w for w in wins if w["id"] not in rec["before"]]
+    shown = []
+    for w in new + ([dlg] if dlg else []):
+        if not _visible(ctl, w):
+            continue
+        lines = [t for t, _ in (ctl.d.ocr(w["rect"]) or [])] + _texts(ctl, w["id"])
+        if w is not dlg and w.get("title"):
+            lines.append(w["title"])
+        if any(_PAY_Q.search(t) for t in lines):
+            continue  # Roblox's "Pay & Submit" question is not a result
+        shown += [t for t in lines if _ocr_key(t) not in rec["baseline"]]
+    bad = [t for t in shown if any(k in t.lower() for k in r["error_text"])]
+    if bad:
+        return "error", bad[:10]
+    ok = [t for t in shown if any(k in t.lower() for k in r["success_text"])]
+    if ok:
+        return "uploaded", ok[0]
+    if dlg is None and not new:
+        return "closed", None
+    return None, None
+
+
+def mark_uploaded(ctl, item):
+    if ctl.bridge and ctl.bridge.connected():
+        ctl.bridge.command("mark_uploaded", item["title"], item=item.get("id"))
+    ctl.mark_done(item["title"])
 
 
 def _submit_by_screen(ctl, r, sc, item, note, steps, stop_at_confirm):
@@ -833,8 +892,11 @@ def _submit_by_screen(ctl, r, sc, item, note, steps, stop_at_confirm):
     if stop_at_confirm or ctl.mode != "full":
         msg = (f"\"{item['title']}\" is ready to pay: Roblox asks \"{said[:160]}\". Noah: click Pay & Submit (or Cancel).")
         note(msg)
-        return {"ok": True, "stage": "confirm_open", "message": msg, "window": ask["id"], "steps": steps, "spent": dict(ctl.spent)}
+        watch_upload(ctl, r, item, dlg["id"])
+        return {"ok": True, "stage": "confirm_open", "message": msg, "window": ask["id"], "dialog": dlg["id"],
+                "steps": steps, "spent": dict(ctl.spent)}
     pay = next((rc for x, rc in ask_lines if re.search(r"pay\s*(&|and)\s*submit", x.lower())), None)
+    rec = watch_upload(ctl, r, item, dlg["id"])  # before paying: only what appears after it counts
     ctl.fee_hint = charged or fee
     try:
         ctl._bring_front(ask)
@@ -842,34 +904,28 @@ def _submit_by_screen(ctl, r, sc, item, note, steps, stop_at_confirm):
     finally:
         ctl.fee_hint = None
     note(f"clicked Pay & Submit ({charged or fee} Robux)")
-    # the result
     t = _Timer(ctl)
-    while t.elapsed() < r["result_timeout_s"]:
-        t.sleep(1.0)
-        if ctl.paused:
-            raise FillError("submit", "Noah paused remote control during the upload. Check Studio.")
-        wins = ctl.d.studio_windows()
-        shown = []
-        for w in [x for x in wins if x["id"] not in before or x["id"] == dlg["id"]]:
-            shown += [x for x, _ in (ctl.d.ocr(w["rect"]) or [])]
-        low = " ".join(shown).lower()
-        bad = [x for x in shown if any(k in x.lower() for k in r["error_text"])]
-        if bad:
-            raise FillError("submit", "Studio showed an error after Pay & Submit.", detail="submit_error", texts=bad[:10])
-        ok = [k for k in r["success_text"] if k in low]
-        if ok:
-            if ctl.bridge and ctl.bridge.connected():
-                ctl.bridge.command("mark_uploaded", item["title"], item=item.get("id"))
-            ctl.mark_done(item["title"])
-            msg = f"\"{item['title']}\" uploaded."
-            note(msg)
-            return {"ok": True, "stage": "uploaded", "message": msg, "steps": steps, "spent": dict(ctl.spent)}
-        if not any(x["id"] == dlg["id"] for x in wins) and not _new_popups(ctl, before):
-            msg = (f"The upload window closed without a success message. \"{item['title']}\" is NOT marked uploaded: "
-                   "check Creator Hub > Creations, then run `done` (and the plugin's Mark uploaded) if it's there.")
-            note(msg)
-            return {"ok": True, "stage": "submitted_unconfirmed", "message": msg, "steps": steps, "spent": dict(ctl.spent)}
-    raise FillError("submit", f"Nothing finished after Pay & Submit ({r['result_timeout_s']} s). Look at Studio.", detail="submit_timeout")
+    try:
+        while t.elapsed() < r["result_timeout_s"]:
+            t.sleep(1.0)
+            if ctl.paused:
+                raise FillError("submit", "Noah paused remote control during the upload. Check Studio.")
+            got, said = result_pass(ctl, rec)
+            if got == "error":
+                raise FillError("submit", "Studio showed an error after Pay & Submit.", detail="submit_error", texts=said)
+            if got == "uploaded":
+                mark_uploaded(ctl, item)
+                msg = f"\"{item['title']}\" uploaded ({said[:80]})."
+                note(msg)
+                return {"ok": True, "stage": "uploaded", "message": msg, "steps": steps, "spent": dict(ctl.spent)}
+            if got == "closed":
+                msg = (f"The upload window closed without a success message. \"{item['title']}\" is NOT marked uploaded: "
+                       "check Creator Hub > Creations, then run `done` if it's there.")
+                note(msg)
+                return {"ok": True, "stage": "submitted_unconfirmed", "message": msg, "steps": steps, "spent": dict(ctl.spent)}
+        raise FillError("submit", f"Nothing finished after Pay & Submit ({r['result_timeout_s']} s). Look at Studio.", detail="submit_timeout")
+    finally:
+        ctl.pending_uploads.pop(dlg["id"], None)
 
 
 def _click_text(ctl, w, lines, text):
@@ -1177,7 +1233,8 @@ def _run(ctl, title, submit, stop_at_confirm, times, t0):
             if not submit:
                 msg = f"\"{item['title']}\" is filled in. Noah: please check it and click Submit."
                 note(msg)
-                return {"ok": True, "stage": "filled", "message": msg, "window": dlg["id"], "steps": steps}
+                watch_upload(ctl, r, item, dlg["id"])
+                return {"ok": True, "stage": "filled", "message": msg, "window": dlg["id"], "dialog": dlg["id"], "steps": steps}
 
             # 6. Full Access: submit + confirm
             at("submit")
@@ -1219,16 +1276,14 @@ def _run(ctl, title, submit, stop_at_confirm, times, t0):
                         continue
                 ok_texts = _matching(texts, r["success_text"])
                 if ok_texts:
-                    if ctl.bridge and ctl.bridge.connected():
-                        ctl.bridge.command("mark_uploaded", item["title"], item=item.get("id"))
-                    ctl.mark_done(item["title"])
+                    mark_uploaded(ctl, item)
                     msg = f"\"{item['title']}\" uploaded ({ok_texts[0][:80]})."
                     note(msg)
                     return {"ok": True, "stage": "uploaded", "message": msg, "steps": steps, "spent": dict(ctl.spent)}
                 if not any(x["id"] == dlg["id"] for x in wins) and not new:
                     # closed without saying it worked: could be done, could be cancelled - don't guess
                     msg = (f"The upload window closed without a success message. \"{item['title']}\" is NOT marked uploaded: "
-                           "check Creator Hub > Creations, then run `done` (and the plugin's Mark uploaded) if it's there.")
+                           "check Creator Hub > Creations, then run `done` if it's there.")
                     note(msg)
                     return {"ok": True, "stage": "submitted_unconfirmed", "message": msg, "steps": steps, "spent": dict(ctl.spent)}
             raise FillError("submit", f"Nothing finished after Submit ({r['result_timeout_s']} s). Look at Studio.", detail="submit_timeout")

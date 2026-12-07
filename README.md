@@ -315,7 +315,7 @@ Tools (pinned in `rokit.toml`): Rojo 7.7.1, Lune 0.11.2, Selene 0.33.0.
 ./scripts/build.sh     # -> build/SecretCoUGCSetup.rbxmx and .rbxm
 ./scripts/test.sh      # selene lint + unit tests + end-to-end smoke test
 cd helper && python3 -m unittest discover -s tests -t .   # Windows helper logic (29 tests, any OS)
-cd studio-control && python3 -m unittest discover -s tests -t .   # Studio Control rules + HTTP + client (137 tests, any OS)
+cd studio-control && python3 -m unittest discover -s tests -t .   # Studio Control rules + HTTP + client (144 tests, any OS)
 ```
 
 - **Unit tests** (`tests/*.spec.luau`, 187 tests, including the PNG decoder checked against

@@ -465,6 +465,18 @@ class FullAccessTests(unittest.TestCase):
         self.assertTrue(any("budget" in e for e in self.events))
         self.assertEqual(len([a for a in clicks(self.d) if a[1:3] == (900, 750)]), 1)
 
+    def test_quick_uploads_each_count(self):
+        self.c.screenshot(DIALOG, 1600)
+        self.c.enable_full("FULL ACCESS", 60, max_uploads=3, max_robux=10000)
+        for _ in range(3):  # fee button + Pay & Submit, about 25 s per upload
+            self.c.click(DIALOG, 400, 550)
+            self.later(5)
+            self.c.click(DIALOG, 200, 200)
+            self.later(20)
+        self.assertEqual(self.c.spent["uploads"], 3)
+        with self.assertRaises(Refused):
+            self.c.click(DIALOG, 400, 550)  # a 4th upload is over budget
+
     def test_budget_ends_full_after_the_last_upload_finishes(self):
         self.c.screenshot(DIALOG, 1600)
         self.c.enable_full("FULL ACCESS", 60, max_uploads=1)
@@ -1112,6 +1124,39 @@ class FillItemTests(unittest.TestCase):
         self.assertFalse(self.paid)
         self.assertNotIn(950, [w["id"] for w in self.d.wins])  # the question was cancelled
 
+    def test_await_upload_after_noah_pays(self):
+        f = self._asset_config()
+        self._with_pay_question()
+        r = self.c.fill_item("Vx Test Hair (Original)")
+        self.assertEqual((r["stage"], r["dialog"]), ("filled", DIALOG))
+        self.assertEqual(self.c.await_upload(DIALOG, 2)["result"], "waiting")
+        f["desc"] = "Made successfully"  # typed text is not Roblox's answer either... unless new
+        self.d.on_click(895, 770, "left")  # Noah clicks the fee button: the question is not a result
+        self.assertEqual(self.c.await_upload(DIALOG, 2)["result"], "waiting")
+        self.d.on_click(842, 542, "left")  # Noah pays
+        res = self.c.await_upload(DIALOG, 5)
+        self.assertEqual(res["result"], "uploaded")
+        self.assertIn(("mark_uploaded", "Vx Test Hair (Original)"), self.plugin_log)
+        with self.assertRaises(Refused):
+            self.c.await_upload(DIALOG, 1)  # done with
+
+    def test_await_upload_ignores_text_that_was_already_there(self):
+        f = self._asset_config()
+        f["desc"] = "Uploaded successfully before"
+        self.b.items[0]["description"] = "Uploaded successfully before"
+        r = self.c.fill_item("Vx Test Hair (Original)")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.c.await_upload(DIALOG, 2)["result"], "waiting")
+
+    def test_stop_at_confirm_names_the_upload_window(self):
+        self._asset_config()
+        self._with_pay_question()
+        self.c.enable_full("FULL ACCESS", 60, max_uploads=3)
+        r = self.c.fill_item("Vx Test Hair (Original)", submit=True, stop_at_confirm=True)
+        self.assertEqual((r["window"], r["dialog"]), (950, DIALOG))
+        self.d.on_click(842, 542, "left")
+        self.assertEqual(self.c.await_upload(DIALOG, 5)["result"], "uploaded")
+
     def test_hint_text_on_the_form_is_not_an_error(self):
         self.d.window_els = [{"type": "Text", "name": "Description must not exceed 1000 characters"}]
         r = self.c.fill_item(ITEM["title"])
@@ -1712,6 +1757,27 @@ class OcrToolTests(unittest.TestCase):
                 self.c.click_text(DIALOG, word)
         self.assertFalse([a for a in self.d.actions if a[0] == "click"])
 
+    def test_click_text_fee_button_is_submit(self):
+        self.d.ocr_pages = [[("80", (880, 760, 910, 780)), ("Cancel", (960, 760, 1020, 780))]]
+        with self.assertRaises(Refused):  # normal mode: the bare fee number is the Submit button
+            self.c.click_text(DIALOG, "80")
+        self.assertFalse([a for a in self.d.actions if a[0] == "click"])
+        self.c.enable_full("FULL ACCESS", 60, max_uploads=2)
+        r = self.c.click_text(DIALOG, "80")
+        self.assertEqual(r["spend"], "Submit")
+        self.assertEqual(self.c.spent, {"uploads": 1, "robux": 80})
+        self.assertIsNone(self.c.fee_hint)
+
+    def test_click_by_position_on_drawn_fee_button_is_refused(self):
+        self.c.screenshot(DIALOG)
+        self.d.elements[(895, 770)] = [("Asset Configuration", "Window")]
+        self.d.ocr_spot = lambda rect: [("80", (880, 760, 910, 780)), ("Cancel", (960, 760, 1020, 780))]
+        with self.assertRaises(Refused):
+            self.c.click(DIALOG, 395, 570)
+        self.d.elements[(990, 770)] = [("Asset Configuration", "Window")]
+        self.c.click(DIALOG, 490, 570)  # Cancel is fine
+        self.assertIn(("click", 990, 770, "left", False), self.d.actions)
+
     def test_click_text_missing_lists_what_it_saw(self):
         self.d.ocr_pages = [[("Cancel", (900, 700, 960, 720))]]
         with self.assertRaises(Refused) as e:
@@ -1730,15 +1796,15 @@ class RunAllTests(unittest.TestCase):
                       {"id": "item-4", "title": "D", "status": "Ready"}]
         self.fill = lambda body: {"ok": True, "stage": "uploaded", "message": "ok", "seconds": 40.0,
                                   "steps": ["start", "open"], "step_times": [0.0, 3.2]}
-        self.wait_reason = "text"
+        self.wait_reason = "uploaded"
         self._old = (studioctl.post, studioctl.get_json)
 
         def post(url, key, path, body, timeout=30):
             self.calls.append((path, body))
             if path == "/fill-item":
                 return self.fill(body)
-            if path == "/wait":
-                return {"reason": self.wait_reason, "matched": "success", "waited_s": 1}
+            if path == "/await-upload":
+                return {"result": self.wait_reason, "text": "submitted successfully", "waited_s": 1}
             return {"ok": True, "done": 1}
         studioctl.post = post
         studioctl.get_json = lambda url, key, path: {"items": self.items}
@@ -1768,18 +1834,25 @@ class RunAllTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(len([1 for p, _ in self.calls if p == "/fill-item"]), 1)
 
-    def test_normal_mode_waits_for_noah_then_marks_done(self):
-        self.fill = lambda body: {"ok": True, "stage": "filled", "message": "ready", "window": 7, "steps": []}
+    def test_normal_mode_waits_for_noah_on_the_upload_window(self):
+        self.fill = lambda body: {"ok": True, "stage": "filled", "message": "ready", "window": 7, "dialog": 7, "steps": []}
         code, out = self.run_all()
         self.assertEqual(code, 0, out)
-        self.assertEqual([b["title"] for p, b in self.calls if p == "/done"], ["A", "D"])
+        self.assertEqual([b["window"] for p, b in self.calls if p == "/await-upload"], [7, 7])
+        self.assertEqual(out.count("marked uploaded"), 2)
+
+    def test_stop_at_confirm_watches_the_upload_window_not_the_question(self):
+        self.fill = lambda body: {"ok": True, "stage": "confirm_open", "message": "pay?", "window": 950, "dialog": 7, "steps": []}
+        code, out = self.run_all(submit=True, stop_at_confirm=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual({b["window"] for p, b in self.calls if p == "/await-upload"}, {7})
 
     def test_window_closed_without_success_stops(self):
-        self.fill = lambda body: {"ok": True, "stage": "filled", "message": "ready", "window": 7, "steps": []}
-        self.wait_reason = "window closed"
+        self.fill = lambda body: {"ok": True, "stage": "filled", "message": "ready", "window": 7, "dialog": 7, "steps": []}
+        self.wait_reason = "closed"
         code, out = self.run_all()
         self.assertEqual(code, 2)
-        self.assertFalse([1 for p, _ in self.calls if p == "/done"])
+        self.assertEqual(len([1 for p, _ in self.calls if p == "/fill-item"]), 1)
         self.assertIn("closed without a success message", out)
 
 

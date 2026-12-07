@@ -459,20 +459,34 @@ class WindowsDriver:
             pass
         return [r.left, r.top, r.right, r.bottom]
 
-    def menu_items(self):
-        """Names in any open context menu (to say what the menu offered)."""
+    # Studio's right-click menus are their own small windows (often with an empty shadow window
+    # next to them). Read them the way `text` does - every element, filtered here - because a
+    # search filtered inside Windows ("only MenuItems") finds nothing in some of Qt's menus.
+    MENU_TYPES = ("MenuItem", "Button", "Text", "ListItem", "Custom")
+
+    def menu_entries(self, limit=300):
+        """[(name, control_type, [l, t, r, b])] in every open Studio window except the main one."""
         main = self._main_window()
-        names = []
+        out = []
         for w in self.studio_windows():
             if main and w["id"] == main["id"]:
                 continue
             try:
-                for mi in self.desk.window(handle=w["id"]).descendants(control_type="MenuItem"):
-                    if mi.element_info.name:
-                        names.append(mi.element_info.name)
+                for el in self.desk.window(handle=w["id"]).descendants()[:limit]:
+                    info = el.element_info
+                    name = (info.name or "").strip()
+                    if not name or info.control_type not in self.MENU_TYPES:
+                        continue
+                    r = info.rectangle
+                    if r.right - r.left > 0 and r.bottom - r.top > 0:
+                        out.append((name, info.control_type, [r.left, r.top, r.right, r.bottom]))
             except Exception:  # noqa: BLE001
                 continue
-        return names[:30]
+        return out
+
+    def menu_items(self):
+        """Names in any open context menu (to say what the menu offered)."""
+        return [n for n, _, _ in self.menu_entries()][:30]
 
     def explorer_selected(self):
         """Screen rect of the selected row in Studio's Explorer, or None."""
@@ -579,21 +593,11 @@ class WindowsDriver:
         return out
 
     def find_menu_item(self, prefixes):
-        """Screen rect of an open context-menu item starting with one of `prefixes`."""
+        """Screen rect of an open menu item starting with one of `prefixes` (MenuItems first)."""
         want = [p.lower() for p in prefixes]
-        main = self._main_window()
-        for w in self.studio_windows():
-            if main and w["id"] == main["id"]:
-                continue
-            try:
-                for mi in self.desk.window(handle=w["id"]).descendants(control_type="MenuItem"):
-                    name = (mi.element_info.name or "").strip().lower()
-                    if any(name.startswith(p) for p in want):
-                        r = mi.rectangle()
-                        return [r.left, r.top, r.right, r.bottom]
-            except Exception:  # noqa: BLE001
-                continue
-        return None
+        hits = [(ct != "MenuItem", rect) for n, ct, rect in self.menu_entries()
+                if any(n.lower().startswith(p) for p in want)]
+        return min(hits, key=lambda h: h[0])[1] if hits else None
 
     def _labelled(self, win, ctype, labels):
         want = [lb.strip().lower() for lb in labels]

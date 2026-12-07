@@ -31,8 +31,10 @@ DEFAULT_BLOCKED_CLICK_WORDS = [
 # Buttons blocked when this is their WHOLE name (a fee confirmation may just say "OK").
 DEFAULT_BLOCKED_EXACT_NAMES = ["ok", "yes", "save", "continue", "accept", "agree", "done", "finish", "apply"]
 
-# Menu items always allowed (Studio's Explorer right-click > "Save to Roblox...").
-ALLOWED_MENU_ITEMS = {"save to roblox", "save to roblox...", "save to roblox…"}
+# Menu items always allowed (Studio's Explorer right-click > ["Save / Export" >] "Save to Roblox...").
+ALLOWED_MENU_ITEMS = {"save to roblox", "save to roblox...", "save to roblox…",
+                      # the submenu it sits in on newer Studio: opening it only shows more items
+                      "save / export", "save/export", "save & export", "save and export"}
 
 # Words that, anywhere in a Studio pop-up, lock everything until Noah resumes.
 DEFAULT_LOCK_WORDS = [

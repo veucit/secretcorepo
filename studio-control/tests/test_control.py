@@ -1112,6 +1112,73 @@ class FillItemTests(unittest.TestCase):
         self.assertIn("can't read the screen", r["message"])
         self.assertEqual([c for c in clicks(self.d) if c[3] == "right"], [])
 
+    def _submenu_studio(self, sub_opens=True):
+        """Newer Studio: the right-click menu is its own window and "Save to Roblox" sits in a
+        "Save / Export" submenu (another window)."""
+        self._two_rows()
+        d = self.d
+        MENU, SUB = 901, 902
+        d.elements[(114, 324)] = [("Save / Export", "MenuItem")]
+        state = {"menu": False, "sub": False}
+        base_click, base_press = d.on_click, d.press
+
+        def wins_now():
+            ws = [w for w in d.wins if w["id"] not in (MENU, SUB)]
+            if state["menu"]:
+                ws.append({"id": MENU, "title": "RobloxStudio", "rect": [0, 0, 229, 366]})
+            if state["sub"]:
+                ws.append({"id": SUB, "title": "RobloxStudio", "rect": [229, 300, 450, 420]})
+            d.wins = ws
+
+        def on_click(x, y, button):
+            if button == "right" and (x, y) == (140, 674):
+                state["menu"] = True
+            elif (x, y) == (114, 324) and sub_opens:
+                state["sub"] = True
+            elif (x, y) == (105, 140) and state["sub"]:
+                state["menu"] = state["sub"] = False
+            wins_now()
+            base_click(x, y, button)
+
+        def press(key):
+            base_press(key)
+            if key == "escape":
+                if state["sub"]:
+                    state["sub"] = False
+                else:
+                    state["menu"] = False
+                wins_now()
+        d.on_click, d.press = on_click, press
+        d.find_menu_item = lambda prefixes: (
+            [30, 130, 180, 150] if state["sub"] and any(p.lower().startswith("save to roblox") for p in prefixes)
+            else [60, 314, 168, 334] if state["menu"] and any(p.lower().startswith("save / export") for p in prefixes)
+            else None)
+        d.menu_items = lambda: (["Copy As", "Insert", "Hierarchy", "Save / Export"] if state["menu"] else [])
+        return state
+
+    def test_save_to_roblox_inside_the_save_export_submenu(self):
+        state = self._submenu_studio()
+        r = self.c.fill_item(ITEM["title"])
+        self.assertTrue(r["ok"], r)
+        self.assertIn(("click", 114, 324, "left", False), clicks(self.d))  # opened "Save / Export"
+        self.assertIn(("click", 105, 140, "left", False), clicks(self.d))  # then "Save to Roblox..."
+        self.assertTrue(any("Save / Export" in st for st in r["steps"]), r["steps"])
+        self.assertFalse(state["menu"])
+
+    def test_submenu_that_never_shows_it_is_closed_and_reported(self):
+        state = self._submenu_studio(sub_opens=False)
+        r = self.c.fill_item(ITEM["title"])
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["detail"], "no_menu_item")
+        self.assertIn("Save / Export", r["message"])
+        self.assertFalse(state["menu"] or state["sub"])  # never left a menu open
+
+    def test_ai_may_open_the_save_export_submenu_but_not_other_save_items(self):
+        pol = P.Policy({})
+        self.assertIsNone(pol.blocked_click([("Save / Export", "MenuItem")]))
+        self.assertIsNone(pol.blocked_click([("Save to Roblox...", "MenuItem")]))
+        self.assertIsNotNone(pol.blocked_click([("Publish to Roblox...", "MenuItem")]))
+
     def test_same_name_rows_wrong_one_first_then_right(self):
         self._two_rows()
         self.b.items[0]["path"] = []  # no path help: still verifies each row

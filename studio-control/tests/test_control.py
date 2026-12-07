@@ -163,6 +163,11 @@ def clicks(d):
     return [a for a in d.actions if a[0] == "click"]
 
 
+def menu_opens(d):
+    """Each way the Explorer menu was opened: a right-click or the keyboard's menu key."""
+    return [a for a in d.actions if (a[0] == "click" and a[3] == "right") or a == ("key", "apps")]
+
+
 class PolicyTests(unittest.TestCase):
     def setUp(self):
         self.p = P.Policy()
@@ -809,7 +814,10 @@ class FillItemTests(unittest.TestCase):
         self.assertTrue(r["ok"], r)
         self.assertEqual(r["stage"], "filled")
         self.assertIn(("prep", ITEM["title"]), self.plugin_log)
-        self.assertIn(("click", 105, 120 - 10, "right", False), clicks(self.d))  # right-click the selected row
+        # no plugin here, so the row is already selected: the menu key opens its menu (a right-click on
+        # a selected row would start renaming it)
+        self.assertIn(("key", "apps"), self.d.actions)
+        self.assertNotIn("right", [c[3] for c in clicks(self.d)])
         pastes = [a[1] for a in self.d.actions if a[0] == "paste"]
         self.assertEqual(pastes, [ITEM["title"], ITEM["description"]])
         chosen = [a[1:] for a in self.d.actions if a[0] == "select"]
@@ -909,7 +917,7 @@ class FillItemTests(unittest.TestCase):
         self.d.wins[0]["title"] = "UGC Uploads - Roblox Studio"  # title has "upload" in it
         r = self.c.fill_item(ITEM["title"])
         self.assertTrue(r["ok"], r)
-        self.assertIn(("click", 105, 110, "right", False), clicks(self.d))  # it really opened the window
+        self.assertIn(("key", "apps"), self.d.actions)  # it really opened the window
         self.assertTrue(any("opened \"Save to Roblox\"" in st for st in r["steps"]))
 
     def test_dialog_never_opens_retries_then_says_which_step(self):
@@ -923,8 +931,7 @@ class FillItemTests(unittest.TestCase):
         self.assertTrue(r["message"].startswith("Stopped at step 3/6 open Save to Roblox:"), r["message"])
         self.assertIn("after 2 tries", r["message"])
         self.assertIn("UGC Uploads - Roblox Studio", r["message"])  # lists the windows it saw
-        rights = [c for c in clicks(self.d) if c[3] == "right"]
-        self.assertEqual(len(rights), 2)  # retried once
+        self.assertEqual(len(menu_opens(self.d)), 2)  # retried once
         self.assertIn(("select", ITEM["title"]), self.plugin_log)  # re-selected before retrying
         self.assertEqual([a for a in self.d.actions if a[0] == "paste"], [])  # never typed into the main window
         self.assertNotIn("Title box", r["message"])
@@ -947,7 +954,9 @@ class FillItemTests(unittest.TestCase):
         r = self.c.fill_item(ITEM["title"])
         self.assertFalse(r["ok"])
         self.assertEqual(r["detail"], "no_menu_item")
-        self.assertIn("right-click menu", r["message"])
+        self.assertIn("Explorer menu", r["message"])
+        self.assertIn("menu key", r["message"])
+        self.assertIn("right-click at x=105, y=110", r["message"])
 
     def test_window_without_title_box_is_reported(self):
         self.d.control_windows = {303}
@@ -1010,6 +1019,51 @@ class FillItemTests(unittest.TestCase):
         self.assertEqual(lefts[0][1:3], (140, 674))  # deeper row (the Accessory) tried first
         self.assertIn(("click", 140, 674, "right", False), clicks(self.d))
         self.assertTrue(any("checked with the plugin" in st for st in r["steps"]))
+
+    def test_right_click_lands_in_a_rename_box_then_menu_key(self):
+        # Claude Code's report: the right-click got a text box's menu (Undo, Cut, Copy, Paste...)
+        # because Studio started renaming the row. Escape out (the name is kept) and use the menu key.
+        self._two_rows()
+        d = self.d
+        state = {"renaming": False, "menu": None}
+        base_click, base_press = d.on_click, d.press
+
+        def on_click(x, y, button):
+            base_click(x, y, button)
+            if button == "right" and (x, y) == (140, 674):
+                state["renaming"], state["menu"] = True, "text"
+
+        def press(key):
+            base_press(key)
+            if key == "escape":
+                if state["menu"]:
+                    state["menu"] = None
+                else:
+                    state["renaming"] = False
+            elif key == "apps" and not state["renaming"]:
+                state["menu"] = "explorer"
+        d.on_click, d.press = on_click, press
+        d.find_menu_item = lambda prefixes: [30, 130, 180, 150] if state["menu"] == "explorer" else None
+        d.menu_items = lambda: (["Undo\tCtrl+Z", "Redo\tCtrl+Y", "Cut\tCtrl+X", "Copy\tCtrl+C", "Paste\tCtrl+V",
+                                 "Delete", "Select All"] if state["menu"] == "text" else [])
+        d.element_chain = lambda x, y: ([(ITEM["title"], "Edit")] if state["renaming"] and (x, y) == (140, 674)
+                                        else [("Studio canvas", "Pane")])
+        r = self.c.fill_item(ITEM["title"])
+        self.assertTrue(r["ok"], r)
+        self.assertIn(("key", "apps"), d.actions)
+        self.assertNotIn(("key", "enter"), d.actions)  # Enter would keep a half-typed name
+        self.assertEqual([a[1] for a in d.actions if a[0] == "paste"], [ITEM["title"], ITEM["description"]])
+        self.assertTrue(any("rename box" in st for st in r["steps"]), r["steps"])
+        self.assertTrue(any("menu key" in st for st in r["steps"]), r["steps"])
+
+    def test_escape_never_goes_to_another_app(self):
+        self._two_rows()
+        self.d.menu = None
+        self.d.menu_items = lambda: ["Undo", "Cut", "Copy", "Paste"]
+        self.d.front = False  # Studio can't be brought in front (e.g. the AI's terminal is)
+        self.c.fill_item(ITEM["title"])
+        self.assertNotIn(("key", "escape"), self.d.actions)
+        self.assertNotIn(("key", "apps"), self.d.actions)
 
     def test_same_name_rows_wrong_one_first_then_right(self):
         self._two_rows()

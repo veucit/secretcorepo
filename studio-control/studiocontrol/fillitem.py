@@ -209,6 +209,107 @@ def _pick_row(ctl, item, note):
                                      "selected the Accessory itself (" + "; ".join(seen) + ")")
 
 
+TEXT_MENU_WORDS = ("undo", "redo", "cut", "copy", "paste", "select all")
+
+
+def _is_text_menu(offered):
+    """The menu of a text box (Undo / Cut / Copy / Paste...), not the Explorer's instance menu.
+    Seen when the right-click lands on the row while Studio is renaming it."""
+    names = [_norm(n) for n in offered or []]
+    hits = sum(1 for n in names if any(n.startswith(w) for w in TEXT_MENU_WORDS))
+    return hits >= 3 and not any("save to roblox" in n for n in names)
+
+
+def _escape(ctl, main):
+    """Press Escape in Studio only. Never into another app (it could be the AI's own terminal)."""
+    try:
+        if main is not None:
+            ctl._bring_front(main)
+    except Exception:  # noqa: BLE001 - Studio couldn't come to the front: then don't press anything
+        return False
+    if not ctl.d.studio_in_front():
+        return False
+    ctl.d.press("escape")
+    ctl.sleep(0.3)
+    return True
+
+
+def _editing_at(ctl, x, y):
+    """A text box under the point: the row is being renamed (or a box covers it)."""
+    chain = ctl.d.element_chain(x, y) or []
+    return any(ct in ("Edit", "Document") for _, ct in chain[:2])
+
+
+def _leave_rename(ctl, main, x, y, note):
+    """Escape cancels a rename without changing the name (Enter would keep it, so never Enter)."""
+    for _ in range(2):
+        if not _editing_at(ctl, x, y):
+            return True
+        if not _escape(ctl, main):
+            return False
+        note("closed a rename box on the Explorer row (Escape - the name isn't changed)")
+    return not _editing_at(ctl, x, y)
+
+
+def _wait_menu(ctl, r, secs):
+    menu, t = None, _Timer(ctl)
+    while menu is None and t.elapsed() < secs:
+        t.sleep(0.4)
+        menu = ctl.d.find_menu_item(r["menu_item"])
+    return menu
+
+
+def _open_menu(ctl, r, item, row, main, note):
+    """Open the Explorer menu for the item. Returns (menu item rect, None) or (None, (detail, message)).
+
+    Studio renames an Explorer row when a row that is ALREADY selected is pressed again, and then a
+    right-click there gets the text box's menu (Undo, Cut, Copy, Paste...). So:
+      1. the plugin clears the selection, then the row is right-clicked: a right-click on a row that
+         isn't selected selects it and shows its menu, without renaming;
+      2. if that still shows the wrong menu: Escape (closes it and cancels the rename, the name is
+         kept), then the keyboard's menu key, which opens the menu for the selected row with no click.
+    """
+    cx, cy = (row[0] + row[2]) // 2, (row[1] + row[3]) // 2
+    b = ctl.bridge
+    can_deselect = bool(b and b.connected() and item.get("id"))
+    methods = ["right-click", "menu key"] if can_deselect else ["menu key", "right-click"]
+    tried = []
+    for how in methods:
+        ctl._bring_front(main)
+        ctl.sleep(0.6)  # past the double-click time, so this isn't joined with the last click
+        if not _leave_rename(ctl, main, cx, cy, note):
+            tried.append(f"{how}: skipped, the row still shows a text box after Escape")
+            continue
+        if how == "right-click":
+            if can_deselect:
+                b.command("deselect", item["title"], item=item["id"])
+                ctl.sleep(0.3)
+            ctl._click_screen(cx, cy, "right", False, main)
+        else:
+            if not ctl.d.studio_in_front():  # keys go to the window in front: only ever Studio
+                tried.append(f"{how}: skipped, Studio isn't in front")
+                continue
+            if can_deselect:  # the row must be the selected one (the right-click above selects it)
+                b.command("select", item["title"], item=item["id"])
+                ctl.sleep(0.3)
+            ctl.d.press("apps")
+        menu = _wait_menu(ctl, r, 2.0)
+        if menu:
+            note(f"the menu ({how}) has \"Save to Roblox\"")
+            return menu, None
+        offered = ctl.d.menu_items() if hasattr(ctl.d, "menu_items") else []
+        if offered:
+            _escape(ctl, main)  # close the wrong menu
+        text_menu = _is_text_menu(offered)
+        _leave_rename(ctl, main, cx, cy, note)
+        tried.append(f"{how} at x={cx}, y={cy}: "
+                     + ("a text box's menu (Studio was renaming the row)" if text_menu else "")
+                     + (f" (it offered: {', '.join(offered[:12])})" if offered else "no menu appeared"))
+        if can_deselect:
+            b.command("select", item["title"], item=item["id"])  # leave the item selected
+    return None, ("no_menu_item", "the Explorer menu had no \"Save to Roblox\" item: " + "; ".join(tried))
+
+
 def _open_dialog(ctl, r, item, note):
     """Open Save to Roblox for the selected item and check it really opened. Returns the window."""
     skip = _not_form_windows(ctl)
@@ -231,7 +332,7 @@ def _open_dialog(ctl, r, item, note):
                     note(f"opened \"{stale['title']}\" (try {attempt})")
                     return stale
                 continue
-            ctl.d.press("escape")  # close a stray menu
+            _escape(ctl, _main(ctl))  # close a stray menu (only ever into Studio)
             ctl.sleep(0.8)
             if ctl.bridge and ctl.bridge.connected():
                 ctl.bridge.command("select", item["title"], item=item.get("id"))
@@ -245,24 +346,14 @@ def _open_dialog(ctl, r, item, note):
             last = why
             continue
 
-        # b) right-click it, find "Save to Roblox..." in the menu
+        # b) open the item's menu and find "Save to Roblox..." in it
         main = _main(ctl)
         skip = _not_form_windows(ctl)
         before = {w["id"] for w in ctl.d.studio_windows()}
-        ctl._bring_front(main)
-        ctl._click_screen((row[0] + row[2]) // 2, (row[1] + row[3]) // 2, "right", False, main)
-        menu, t = None, _Timer(ctl)
-        while menu is None and t.elapsed() < 2.0:
-            t.sleep(0.4)
-            menu = ctl.d.find_menu_item(r["menu_item"])
+        menu, why = _open_menu(ctl, r, item, row, main, note)
         if not menu:
-            offered = ctl.d.menu_items() if hasattr(ctl.d, "menu_items") else []
-            ctl.d.press("escape")
-            last = ("no_menu_item", "the right-click menu had no \"Save to Roblox\" item"
-                    + (f" (it offered: {', '.join(offered[:12])})" if offered else " (no menu appeared)")
-                    + f"; I right-clicked at x={(row[0] + row[2]) // 2}, y={(row[1] + row[3]) // 2}")
+            last = why
             continue
-        note("the right-click menu has \"Save to Roblox\"")
         ctl._click_screen((menu[0] + menu[2]) // 2, (menu[1] + menu[3]) // 2, "left", False, main)
         note("clicked \"Save to Roblox...\" in the right-click menu")
 

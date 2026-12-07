@@ -2,7 +2,8 @@
 
   1. (plugin's Grok Bot mode on) the plugin cleans + checks the item and selects it in Studio
   2. right-click the selected item in the Explorer > "Save to Roblox..."
-  3. wait for the Save to Roblox window
+  3. wait for a NEW Save to Roblox window (never the main Studio window) and check it has the
+     Title box; if not, retry once and then say exactly which part failed
   4. fill title + description, pick type / category / creator (by name, via Windows UI Automation)
   5. read every field back to check it
   6. Normal mode: stop - Noah checks and clicks Submit.
@@ -28,15 +29,28 @@ DEFAULT_RECIPE = {
     "confirm": ["Confirm", "Buy", "Pay", "Purchase", "Submit", "OK", "Yes"],
     "success_text": ["success", "successfully", "uploaded", "submitted", "in review", "has been created", "has been saved"],
     "error_text": ["error", "failed", "not part of the approved", "moderat", "rejected", "invalid", "exceed", "too many", "insufficient"],
-    "dialog_timeout_s": 15,
+    "dialog_timeout_s": 30,  # Studio's upload window can take a while to load the first time
+    "form_timeout_s": 10,  # after it appears, how long to wait for its Title box
+    "open_attempts": 2,
     "result_timeout_s": 60,
+}
+
+# The steps fill-item goes through, in order. A stop names one of these.
+STEPS = {
+    "item": "1/6 find the item",
+    "prep": "2/6 plugin prep",
+    "open": "3/6 open Save to Roblox",
+    "fill": "4/6 fill the form",
+    "check": "5/6 check the form",
+    "submit": "6/6 submit",
 }
 
 
 class FillError(Exception):
-    def __init__(self, stage, message, **extra):
+    def __init__(self, stage, message, detail=None, **extra):
         super().__init__(message)
         self.stage = stage
+        self.detail = detail
         self.extra = extra
 
 
@@ -72,12 +86,142 @@ def _find_item(ctl, title):
     raise FillError("item", f"\"{title}\" isn't in the plugin's items or the upload list. Run `studioctl items`.")
 
 
-def _dialog(ctl, r, before_ids):
+def _is_main(w):
+    t = (w.get("title") or "").strip().lower()
+    return t == "roblox studio" or t.endswith("- roblox studio")
+
+
+def _main(ctl):
+    wins = ctl.d.studio_windows()
+    named = [w for w in wins if _is_main(w)]
+    pool = named or wins
+    if not pool:
+        return None
+    return max(pool, key=lambda w: (w["rect"][2] - w["rect"][0]) * (w["rect"][3] - w["rect"][1]))
+
+
+def _not_form_windows(ctl):
+    """Studio's main window(s): never the Save to Roblox form, whatever the place is called."""
+    m = _main(ctl)
+    ids = {w["id"] for w in ctl.d.studio_windows() if _is_main(w)}
+    if m:
+        ids.add(m["id"])
+    return ids
+
+
+def _dialog(ctl, r, skip_ids):
+    """A Save to Roblox window that isn't one of skip_ids (by title)."""
     for w in ctl.d.studio_windows():
         t = (w["title"] or "").lower()
-        if any(k in t for k in r["dialog_titles"]) and (before_ids is None or w["id"] not in before_ids):
+        if w["id"] in skip_ids or _is_main(w):
+            continue
+        if any(k in t for k in r["dialog_titles"]):
             return w
     return None
+
+
+def _first_field(r):
+    for f in r["fields"]:
+        if "set" in f:
+            return f["set"]
+    return ["Title"]
+
+
+def _is_form(ctl, r, w):
+    return ctl.d.find_control(w["id"], "edit", _first_field(r)) is not None
+
+
+def _titles(ctl):
+    return [w["title"] or "(no title)" for w in ctl.d.studio_windows()]
+
+
+def _open_dialog(ctl, r, item, note):
+    """Open Save to Roblox for the selected item and check it really opened. Returns the window."""
+    skip = _not_form_windows(ctl)
+    dlg = _dialog(ctl, r, skip)
+    if dlg is not None and _is_form(ctl, r, dlg):
+        note(f"using the open \"{dlg['title']}\" window")
+        return dlg
+
+    attempts = max(1, int(r.get("open_attempts") or 1))
+    last = None
+    for attempt in range(1, attempts + 1):
+        if attempt > 1:
+            stale = _dialog(ctl, r, _not_form_windows(ctl))
+            if stale is not None:  # the window from the last try is open but was empty: give it more time
+                note(f"retrying: waiting again for \"{stale['title']}\" to show its form")
+                waited = 0.0
+                while not _is_form(ctl, r, stale) and waited < r["form_timeout_s"]:
+                    ctl.sleep(0.5)
+                    waited += 0.5
+                if _is_form(ctl, r, stale):
+                    note(f"opened \"{stale['title']}\" (try {attempt})")
+                    return stale
+                continue
+            ctl.d.press("escape")  # close a stray menu
+            ctl.sleep(0.8)
+            if ctl.bridge and ctl.bridge.connected():
+                ctl.bridge.command("select", item["title"])
+            note(f"retrying the open step (try {attempt} of {attempts}) after: {last[1]}")
+        if ctl.paused:
+            raise FillError("open", "Noah paused remote control.", detail="paused")
+
+        # a) the selected row in the Explorer
+        row = ctl.d.explorer_selected()
+        if not row:
+            last = ("no_selection", "nothing is selected in Studio's Explorer (turn on the plugin's Grok Bot mode, or select the item)")
+            continue
+
+        # b) right-click it, find "Save to Roblox..." in the menu
+        main = _main(ctl)
+        skip = _not_form_windows(ctl)
+        before = {w["id"] for w in ctl.d.studio_windows()}
+        ctl._bring_front(main)
+        ctl._click_screen((row[0] + row[2]) // 2, (row[1] + row[3]) // 2, "right", False, main)
+        menu, waited = None, 0.0
+        while menu is None and waited < 2.0:
+            ctl.sleep(0.4)
+            waited += 0.4
+            menu = ctl.d.find_menu_item(r["menu_item"])
+        if not menu:
+            ctl.d.press("escape")
+            last = ("no_menu_item", "the right-click menu had no \"Save to Roblox\" item (is the selected thing the Accessory, not its folder or Handle?)")
+            continue
+        ctl._click_screen((menu[0] + menu[2]) // 2, (menu[1] + menu[3]) // 2, "left", False, main)
+        note("clicked \"Save to Roblox...\" in the right-click menu")
+
+        # c) a NEW window must appear (not the main Studio window)
+        dlg, waited = None, 0.0
+        while dlg is None and waited < r["dialog_timeout_s"]:
+            ctl.sleep(0.5)
+            waited += 0.5
+            if ctl.paused:
+                raise FillError("open", "Noah paused remote control.", detail="paused")
+            dlg = _dialog(ctl, r, before | skip)
+            if dlg is None:  # a new window with an unexpected title still counts if it has the form
+                for w in ctl.d.studio_windows():
+                    if w["id"] not in before and w["id"] not in skip and not _is_main(w) and _is_form(ctl, r, w):
+                        dlg = w
+                        break
+        if dlg is None:
+            last = ("no_window", f"I clicked \"Save to Roblox...\" but no new window opened within {r['dialog_timeout_s']} s"
+                                 f" (Studio's windows: {', '.join(_titles(ctl))})")
+            continue
+
+        # d) and it must actually be the form (its Title box is there)
+        waited = 0.0
+        while not _is_form(ctl, r, dlg) and waited < r["form_timeout_s"]:
+            ctl.sleep(0.5)
+            waited += 0.5
+        if not _is_form(ctl, r, dlg):
+            last = ("not_a_form", f"the window \"{dlg['title']}\" opened but has no {_first_field(r)[0]} box after {r['form_timeout_s']} s"
+                                  " (run `studioctl text --window " + str(dlg["id"]) + "` to see its labels)")
+            continue
+        note(f"opened \"{dlg['title']}\" (try {attempt})")
+        return dlg
+
+    raise FillError("open", f"Save to Roblox didn't open after {attempts} tries: {last[1]}.", detail=last[0],
+                    windows=_titles(ctl))
 
 
 def _texts(ctl, wid):
@@ -124,34 +268,10 @@ def run(ctl, title, submit=False):
         else:
             note("plugin's Grok Bot mode is off - using whatever is selected in Studio")
 
-        # 2-3. open Save to Roblox (unless it's already open)
-        dlg = _dialog(ctl, r, None)
-        if dlg is None:
-            row = ctl.d.explorer_selected()
-            if not row:
-                raise FillError("open", "Nothing is selected in Studio's Explorer. Turn on the plugin's Grok Bot mode, or select the item.")
-            before = {w["id"] for w in ctl.d.studio_windows()}
-            main = max(ctl.d.studio_windows(), key=lambda w: (w["rect"][2] - w["rect"][0]) * (w["rect"][3] - w["rect"][1]))
-            ctl._bring_front(main)
-            ctl._click_screen((row[0] + row[2]) // 2, (row[1] + row[3]) // 2, "right", False, main)
-            ctl.sleep(0.4)
-            menu = ctl.d.find_menu_item(r["menu_item"])
-            if not menu:
-                ctl.d.press("escape")
-                raise FillError("open", "The right-click menu had no \"Save to Roblox\" item. Is the selected thing an Accessory?")
-            ctl._click_screen((menu[0] + menu[2]) // 2, (menu[1] + menu[3]) // 2, "left", False, main)
-            waited = 0.0
-            while dlg is None and waited < r["dialog_timeout_s"]:
-                ctl.sleep(0.5)
-                waited += 0.5
-                if ctl.paused:
-                    raise FillError("open", "Noah paused remote control.")
-                dlg = _dialog(ctl, r, before)
-            if dlg is None:
-                raise FillError("open", "The Save to Roblox window didn't open.")
-            note(f"opened \"{dlg['title']}\"")
-        else:
-            note(f"using the open \"{dlg['title']}\" window")
+        # 2-3. open Save to Roblox (unless it's already open), and check it really opened
+        dlg = _open_dialog(ctl, r, item, note)
+        if dlg["id"] in _not_form_windows(ctl):  # never type into the main Studio window
+            raise FillError("open", "The window I found is Studio's main window, not Save to Roblox.", detail="main_window")
         ctl._bring_front(dlg)
 
         # 4-5. fill + verify
@@ -240,5 +360,10 @@ def run(ctl, title, submit=False):
                 return {"ok": True, "stage": "uploaded", "message": msg, "steps": steps, "spent": dict(ctl.spent)}
         raise FillError("submit", "Nothing finished after Submit (60 s). Look at Studio.")
     except FillError as e:
-        note("STOPPED: " + str(e))
-        return {"ok": False, "stage": e.stage, "message": str(e), "steps": steps, **e.extra}
+        step = STEPS.get(e.stage, e.stage)
+        msg = f"Stopped at step {step}: {e}"
+        note("STOPPED: " + msg)
+        out = {"ok": False, "stage": e.stage, "failed_step": step, "message": msg, "steps": steps, **e.extra}
+        if e.detail:
+            out["detail"] = e.detail
+        return out

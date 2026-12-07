@@ -34,7 +34,10 @@ isn't enough.
    and go on to the next item.
    **Full mode:** run `fill-item "Title" --submit` instead. It also clicks Submit, confirms the fee,
    waits for the result and marks the item uploaded.
-4. If `fill-item` returns `ok: false`, read `message` and `problems`. If the item **Needs fix**,
+4. If `fill-item` says STOPPED, the message starts with the step it stopped at (for example
+   "Stopped at step 3/6 open Save to Roblox: ..."), followed by its `step:` lines. Tell me that
+   message word for word. Don't keep retrying; it already retries the open step once itself. Read
+   `problems` too. If the item **Needs fix**,
    tell me the problems; don't try to fix the 3D model yourself.
 
 **When something unexpected happens:** first `text`, which lists every label, field, error and

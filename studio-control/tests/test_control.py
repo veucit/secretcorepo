@@ -82,7 +82,11 @@ class FakeDriver:
     def find_menu_item(self, prefixes):
         return self.menu
 
+    control_windows = None  # None = controls are in every window; else only in these window ids
+
     def find_control(self, window_id, kind, labels):
+        if self.control_windows is not None and window_id not in self.control_windows:
+            return None
         for lb in labels:
             if (kind, lb) in self.controls:
                 return self.controls[(kind, lb)]
@@ -708,6 +712,7 @@ class FillItemTests(unittest.TestCase):
         self.d.elements[(950, 755)] = [("Submit", "Button")]
         self.d.uia_lists = {"Asset Type": ["Model", "Avatar Item"], "Category": ["Hat", "Hair"], "Creator": ["Noah", "Secret Co"]}
         self.d.values = {"Title": ITEM["title"], "Description": ITEM["description"]}
+        self.d.control_windows = {DIALOG, 303}  # like Studio: the form's boxes are only in the dialog
 
         def on_click(x, y, button):
             if (x, y) == (105, 140):  # menu item -> dialog opens
@@ -784,6 +789,80 @@ class FillItemTests(unittest.TestCase):
         self.assertEqual(self.c.spent, {"uploads": 1, "robux": 750})
         self.assertIn(("mark_uploaded", ITEM["title"]), self.plugin_log)
         self.assertIn(ITEM["title"].lower(), self.c.done)
+
+    # --- the open step (Grok Bot's report: dialog never opened, then "couldn't find the Title box")
+
+    def test_place_named_upload_is_not_taken_for_the_dialog(self):
+        self.d.wins[0]["title"] = "UGC Uploads - Roblox Studio"  # title has "upload" in it
+        r = self.c.fill_item(ITEM["title"])
+        self.assertTrue(r["ok"], r)
+        self.assertIn(("click", 105, 110, "right", False), clicks(self.d))  # it really opened the window
+        self.assertTrue(any("opened \"Save to Roblox\"" in st for st in r["steps"]))
+
+    def test_dialog_never_opens_retries_then_says_which_step(self):
+        self.d.wins[0]["title"] = "UGC Uploads - Roblox Studio"
+        self.d.on_click = lambda x, y, button: None  # menu click does nothing
+        r = self.c.fill_item(ITEM["title"])
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["stage"], "open")
+        self.assertEqual(r["detail"], "no_window")
+        self.assertEqual(r["failed_step"], "3/6 open Save to Roblox")
+        self.assertTrue(r["message"].startswith("Stopped at step 3/6 open Save to Roblox:"), r["message"])
+        self.assertIn("after 2 tries", r["message"])
+        self.assertIn("UGC Uploads - Roblox Studio", r["message"])  # lists the windows it saw
+        rights = [c for c in clicks(self.d) if c[3] == "right"]
+        self.assertEqual(len(rights), 2)  # retried once
+        self.assertIn(("select", ITEM["title"]), self.plugin_log)  # re-selected before retrying
+        self.assertEqual([a for a in self.d.actions if a[0] == "paste"], [])  # never typed into the main window
+        self.assertNotIn("Title box", r["message"])
+
+    def test_opens_on_the_second_try(self):
+        tries = {"n": 0}
+
+        def on_click(x, y, button):
+            if (x, y) == (105, 140):
+                tries["n"] += 1
+                if tries["n"] == 2:
+                    self.d.wins.append({"id": DIALOG, "title": "Asset Configuration", "rect": [500, 200, 1100, 800]})
+        self.d.on_click = on_click
+        r = self.c.fill_item(ITEM["title"])
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(any("retrying the open step" in st for st in r["steps"]))
+
+    def test_no_menu_item_is_reported(self):
+        self.d.menu = None
+        r = self.c.fill_item(ITEM["title"])
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["detail"], "no_menu_item")
+        self.assertIn("right-click menu", r["message"])
+
+    def test_window_without_title_box_is_reported(self):
+        self.d.control_windows = {303}
+        r = self.c.fill_item(ITEM["title"])
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["detail"], "not_a_form")
+        self.assertIn("studioctl text --window", r["message"])
+
+    def test_nothing_selected_is_reported(self):
+        self.d.selected_row = None
+        r = self.c.fill_item(ITEM["title"])
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["detail"], "no_selection")
+        self.assertEqual(clicks(self.d), [])
+
+    def test_unexpected_title_with_the_form_counts(self):
+        def on_click(x, y, button):
+            if (x, y) == (105, 140):
+                self.d.wins.append({"id": DIALOG, "title": "Roblox", "rect": [500, 200, 1100, 800]})
+        self.d.on_click = on_click
+        r = self.c.fill_item(ITEM["title"])
+        self.assertTrue(r["ok"], r)
+
+    def test_fill_failure_names_its_step(self):
+        self.d.values["Title"] = "Something else"
+        r = self.c.fill_item(ITEM["title"])
+        self.assertEqual(r["stage"], "fill")
+        self.assertTrue(r["message"].startswith("Stopped at step 4/6 fill the form:"), r["message"])
 
     def test_without_plugin_uses_the_selection(self):
         self.b.last_sync = None  # plugin not connected

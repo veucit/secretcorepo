@@ -316,7 +316,12 @@ def main(argv=None):
                     print(f"    ! {p}")
         elif a.cmd == "fill-item":
             r = post(url, key, "/fill-item", {"title": a.title, "submit": a.submit})
-            print(("OK " if r["ok"] else "STOPPED ") + f"({r['stage']}): {r['message']}")
+            print(("OK " if r["ok"] else "STOPPED ") + f"({r['stage']}" + (f", {r['detail']}" if r.get("detail") else "") + f"): {r['message']}")
+            if not r["ok"]:
+                for st in r.get("steps") or []:
+                    print("  step: " + st)
+                for w in r.get("windows") or []:
+                    print("  studio window: " + w)
             for p in r.get("problems") or []:
                 print("  problem: " + p)
             for t in r.get("texts") or []:

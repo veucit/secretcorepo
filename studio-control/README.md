@@ -103,6 +103,9 @@ either way.
   contents, even if something covers it.
 - **Long dropdowns** are picked by name through Windows. If that fails, it reads the list on
   screen using Windows OCR (installed by install.bat when possible).
+- **If fill-item stops:** its message names the step, e.g. "Stopped at step 3/6 open Save to
+  Roblox: ... no new window opened ...", and lists Studio's windows. Opening is retried once, and
+  it never types into the main Studio window.
 - **If fill-item can't find a box:** Studio's window may use other words. Run `studioctl text`
   to see its labels, and put them in `fill_recipe` in `control_settings.json` (the defaults are in
   `studiocontrol/fillitem.py`).

@@ -1212,6 +1212,29 @@ class FillItemTests(unittest.TestCase):
         self.assertIn("Save / Export", r["message"])
         self.assertFalse(state["menu"] or state["sub"])  # never left a menu open
 
+    def test_menu_items_only_readable_like_text_does(self):
+        # Claude Code's 3rd report: the menu window opens, `text --window` lists its items, but the
+        # menu search found nothing. The new pop-up windows are now read the way `text` reads them.
+        state = self._submenu_studio()
+        d = self.d
+        d.find_menu_item = lambda prefixes: None
+        d.menu_items = lambda: []
+        d.window_els = []
+
+        def els(wid):
+            if wid == 901 and state["menu"]:
+                return [{"type": "MenuItem", "name": "Copy As", "rect": [60, 45, 168, 65]},
+                        {"type": "MenuItem", "name": "Save / Export", "rect": [60, 314, 168, 334]}]
+            if wid == 902 and state["sub"]:
+                return [{"type": "MenuItem", "name": "Save to Roblox...", "rect": [30, 130, 180, 150]}]
+            return []
+        d.window_elements = els
+        r = self.c.fill_item(ITEM["title"])
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(r["steps"][0].startswith("Studio Control "))  # the version, to tell builds apart
+        rights = [c for c in clicks(d) if c[3] == "right"]
+        self.assertEqual(len(rights), 1)  # the first right-click (row still selected) was enough
+
     def test_ai_may_open_the_save_export_submenu_but_not_other_save_items(self):
         pol = P.Policy({})
         self.assertIsNone(pol.blocked_click([("Save / Export", "MenuItem")]))
@@ -1279,7 +1302,7 @@ class FillItemTests(unittest.TestCase):
         self.c.load_list(json.dumps({"format": "secretco-upload-queue", "version": 1, "items": [dict(ITEM)]}))
         r = self.c.fill_item(ITEM["title"])
         self.assertTrue(r["ok"], r)
-        self.assertIn("AI helper mode is off", r["steps"][0])
+        self.assertTrue(any("AI helper mode is off" in st for st in r["steps"][:2]), r["steps"])
 
     def test_items_from_plugin_or_list(self):
         self.assertEqual(self.c.items()["source"], "plugin")

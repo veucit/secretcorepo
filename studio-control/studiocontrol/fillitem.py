@@ -266,11 +266,30 @@ def _leave_rename(ctl, main, x, y, note):
     return not _editing_at(ctl, x, y)
 
 
-def _wait_menu(ctl, r, secs):
+def _popup_item(ctl, labels, before):
+    """An item starting with one of `labels` in a window that opened after `before` (the menu and
+    its submenu are their own windows). Read the way `studioctl text --window` reads a window."""
+    want = [lb.lower() for lb in labels]
+    if before is None or not hasattr(ctl.d, "window_elements"):
+        return None
+    for w in _new_popups(ctl, before):
+        for e in ctl.d.window_elements(w["id"]) or []:
+            name = (e.get("name") or "").strip().lower()
+            rect = e.get("rect")
+            if rect and rect[2] > rect[0] and any(name.startswith(x) for x in want):
+                return rect
+    return None
+
+
+def _find_item_in_menus(ctl, labels, before):
+    return ctl.d.find_menu_item(labels) or _popup_item(ctl, labels, before)
+
+
+def _wait_menu(ctl, r, secs, before=None, labels=None):
     menu, t = None, _Timer(ctl)
     while menu is None and t.elapsed() < secs:
         t.sleep(0.4)
-        menu = ctl.d.find_menu_item(r["menu_item"])
+        menu = _find_item_in_menus(ctl, labels or r["menu_item"], before)
     return menu
 
 
@@ -278,22 +297,25 @@ def _new_popups(ctl, before):
     return [w for w in ctl.d.studio_windows() if w["id"] not in before and not _is_main(w)]
 
 
-def _menu_with_submenu(ctl, r, main, note, how):
+def _menu_with_submenu(ctl, r, main, note, how, before=None):
     """After the menu opened: "Save to Roblox" itself, or inside the "Save / Export" submenu
     (newer Studio). Returns its rect or None."""
-    menu = _wait_menu(ctl, r, 3.0)
+    # wait for either: the item itself, or the submenu that holds it
+    labels = list(r["menu_item"]) + list(r.get("submenu_item") or [])
+    _wait_menu(ctl, r, 3.0, before, labels)
+    menu = _find_item_in_menus(ctl, r["menu_item"], before)
     if menu:
         note(f"the menu ({how}) has \"Save to Roblox\"")
         return menu
-    sub = ctl.d.find_menu_item(r.get("submenu_item") or [])
+    sub = _find_item_in_menus(ctl, r.get("submenu_item") or [], before)
     if not sub:
         return None
     note(f"the menu ({how}) has a \"Save / Export\" submenu: opening it")
     ctl._click_screen((sub[0] + sub[2]) // 2, (sub[1] + sub[3]) // 2, "left", False, main)
-    menu = _wait_menu(ctl, r, 3.0)
+    menu = _wait_menu(ctl, r, 3.0, before)
     if not menu and ctl.d.studio_in_front():
         ctl.d.press("right")  # keyboard: open the highlighted submenu
-        menu = _wait_menu(ctl, r, 2.0)
+        menu = _wait_menu(ctl, r, 2.0, before)
     if menu:
         note("the \"Save / Export\" submenu has \"Save to Roblox\"")
     return menu
@@ -312,7 +334,9 @@ def _open_menu(ctl, r, item, row, main, note):
     cx, cy = (row[0] + row[2]) // 2, (row[1] + row[3]) // 2
     b = ctl.bridge
     can_deselect = bool(b and b.connected() and item.get("id"))
-    methods = ["right-click", "menu key"] if can_deselect else ["menu key", "right-click"]
+    # 1. right-click the row as it is (the plugin just confirmed it's the selected item), like a
+    #    person does; 2. the same after clearing the selection; 3. the keyboard's menu key
+    methods = ["right-click", "right-click (selection cleared)", "menu key"] if can_deselect else ["menu key", "right-click"]
     tried = []
     for how in methods:
         ctl._bring_front(main)
@@ -321,8 +345,8 @@ def _open_menu(ctl, r, item, row, main, note):
             tried.append(f"{how}: skipped, the row still shows a text box after Escape")
             continue
         before_menu = {w["id"] for w in ctl.d.studio_windows()}
-        if how == "right-click":
-            if can_deselect:
+        if how.startswith("right-click"):
+            if "cleared" in how:
                 b.command("deselect", item["title"], item=item["id"])
                 ctl.sleep(0.3)
             ctl._click_screen(cx, cy, "right", False, main)
@@ -340,11 +364,14 @@ def _open_menu(ctl, r, item, row, main, note):
                 tried.append(f"{how}: skipped, Studio's main window isn't in front")
                 continue
             ctl.d.press("apps")
-        menu = _menu_with_submenu(ctl, r, main, note, how)
+        menu = _menu_with_submenu(ctl, r, main, note, how, before_menu)
         if menu:
             return menu, None
         offered = ctl.d.menu_items() if hasattr(ctl.d, "menu_items") else []
         popups = _new_popups(ctl, before_menu)
+        if popups and not offered and hasattr(ctl.d, "window_elements"):
+            offered = [e.get("name") for p in popups for e in (ctl.d.window_elements(p["id"]) or []) if e.get("name")]
+        seen_wins = ", ".join(f"\"{p['title']}\" {p['rect'][2] - p['rect'][0]}x{p['rect'][3] - p['rect'][1]}" for p in popups)
         if offered and not popups:
             _escape(ctl, main)  # a menu Windows lists but whose window we can't tell apart
         for _ in range(3):  # close the menu and any open submenu (Escape only ever goes to Studio)
@@ -355,8 +382,8 @@ def _open_menu(ctl, r, item, row, main, note):
         tried.append(f"{how} at x={cx}, y={cy}: "
                      + ("a text box's menu (Studio was renaming the row)" if text_menu else "")
                      + (f" (it offered: {', '.join(offered[:12])})" if offered
-                        else f"a menu window opened but Windows couldn't read its items ({len(popups)} window(s))" if popups
-                        else "no menu appeared"))
+                        else "no menu appeared")
+                     + (f" [new windows: {seen_wins}]" if popups else ""))
         if can_deselect:
             b.command("select", item["title"], item=item["id"])  # leave the item selected
     return None, ("no_menu_item", "the Explorer menu had no \"Save to Roblox\" item: " + "; ".join(tried))
@@ -647,6 +674,9 @@ def run(ctl, title, submit=False):
 
     def at(name):
         stage[0] = name
+
+    from .version import VERSION
+    note(f"Studio Control {VERSION}")
 
     r = _recipe(ctl)
     try:

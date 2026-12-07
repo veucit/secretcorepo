@@ -530,6 +530,19 @@ class Controller:
             return {"ok": True}
 
     def _target_window(self, wid):
+        if wid is None and self.active_window is not None:
+            # the window of the last shot (often a menu) may have closed since: then use the Studio
+            # window in front, else the biggest one (the main window)
+            wins = self._bot_windows()
+            if any(w["id"] == self.active_window for w in wins):
+                return self._window(self.active_window)
+            self.active_window = None
+            front = [w for w in wins if w.get("foreground")]
+            if front:
+                return front[0]
+            real = [w for w in wins if w["id"] != 0]
+            if real:
+                return max(real, key=lambda w: (w["rect"][2] - w["rect"][0]) * (w["rect"][3] - w["rect"][1]))
         wid = wid if wid is not None else self.active_window
         if wid is None:
             front = [w for w in self._bot_windows() if w.get("foreground")]

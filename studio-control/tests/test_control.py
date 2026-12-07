@@ -629,6 +629,18 @@ class SpeedTests(unittest.TestCase):
         self.assertAlmostEqual(r["elements"][0]["x"], round(50 * 320 / 600))
 
 
+class KeyTargetTests(unittest.TestCase):
+    def test_key_after_the_shot_window_closed_goes_to_studio(self):
+        d = FakeDriver()
+        c = Controller(d, {"min_seconds_between_actions": 0}, sleep=lambda s: None)
+        menu = {"id": 4242, "title": "RobloxStudio", "rect": [0, 0, 229, 366]}
+        d.wins = d.wins + [menu]
+        c.screenshot(4242)
+        d.wins = [w for w in d.wins if w["id"] != 4242]  # the menu closed
+        c.key("escape")  # no "That isn't an open Roblox Studio window"
+        self.assertIn(("key", "escape"), d.actions)
+
+
 class WholeComputerTests(unittest.TestCase):
     def setUp(self):
         self.d = FakeDriver()
@@ -1234,6 +1246,45 @@ class FillItemTests(unittest.TestCase):
         self.assertTrue(r["steps"][0].startswith("Studio Control "))  # the version, to tell builds apart
         rights = [c for c in clicks(d) if c[3] == "right"]
         self.assertEqual(len(rights), 1)  # the first right-click (row still selected) was enough
+
+    def _unreadable_submenu(self, sub_lines):
+        """Claude Code's 4th report: the submenu window has no elements Windows can read."""
+        state = self._submenu_studio()
+        d = self.d
+        d.find_menu_item = lambda prefixes: ([60, 314, 168, 334] if state["menu"] and not state["sub"]
+                                             and any(p.lower().startswith("save / export") for p in prefixes) else None)
+        d.menu_items = lambda: (["Copy As", "Insert", "Hierarchy", "Save / Export"] if state["menu"] else [])
+        d.window_elements = lambda wid: []
+        d.ocr = lambda rect: (sub_lines if state["sub"] and rect == [229, 300, 450, 420] else [])
+        base = d.on_click
+
+        def on_click(x, y, button):
+            if state["sub"] and 300 <= y <= 420 and x > 229:
+                self.picked = y
+                state["menu"] = state["sub"] = False
+                if y == (305 + 320) // 2:
+                    d.wins.append({"id": DIALOG, "title": "Save to Roblox", "rect": [500, 200, 1100, 800]})
+            base(x, y, button)
+        d.on_click = on_click
+        self.picked = None
+        return state
+
+    def test_unreadable_submenu_is_read_off_the_screen(self):
+        self._unreadable_submenu([("Save to Roblox...", (240, 305, 380, 320)), ("Save to File...", (240, 327, 370, 342)),
+                                  ("Export as Obj", (240, 349, 360, 364)), ("Export as glTF", (240, 371, 365, 386))])
+        r = self.c.fill_item(ITEM["title"])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.picked, (305 + 320) // 2)  # the "Save to Roblox..." line
+        self.assertNotIn(("key", "enter"), self.d.actions)  # chosen by a checked click, never a blind Enter
+
+    def test_submenu_without_save_to_roblox_is_never_guessed(self):
+        state = self._unreadable_submenu([("Save to File...", (240, 305, 370, 320)), ("Export as Obj", (240, 327, 360, 342))])
+        r = self.c.fill_item(ITEM["title"])
+        self.assertFalse(r["ok"])
+        self.assertIsNone(self.picked)  # "Save to File..." is never clicked
+        self.assertNotIn(("key", "enter"), self.d.actions)
+        self.assertFalse(state["menu"] or state["sub"])  # every menu closed before STOPPED
+        self.assertTrue(any("Save to File" in st for st in r["steps"]), r["steps"])  # says what it read
 
     def test_ai_may_open_the_save_export_submenu_but_not_other_save_items(self):
         pol = P.Policy({})

@@ -259,8 +259,10 @@ def main(argv=None):
     p = sub.add_parser("type")
     p.add_argument("text", nargs="?")
     p.add_argument("--file")
+    p.add_argument("--window", type=int)
     p = sub.add_parser("key")
     p.add_argument("key")
+    p.add_argument("--window", type=int)
     p = sub.add_parser("focus")
     p.add_argument("--window", type=int)
     p = sub.add_parser("select")
@@ -327,10 +329,10 @@ def main(argv=None):
                     text = f.read()
             if text is None:
                 text = sys.stdin.read()
-            post(url, key, "/type", {"text": text})
+            post(url, key, "/type", {"text": text, **({"window": a.window} if a.window is not None else {})})
             print("typed")
         elif a.cmd == "key":
-            post(url, key, "/key", {"key": a.key})
+            post(url, key, "/key", {"key": a.key, **({"window": a.window} if a.window is not None else {})})
             print("pressed " + a.key)
         elif a.cmd == "focus":
             wid = pick_window(conf, url, key, a.window)

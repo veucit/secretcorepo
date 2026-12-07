@@ -297,6 +297,18 @@ def _new_popups(ctl, before):
     return [w for w in ctl.d.studio_windows() if w["id"] not in before and not _is_main(w)]
 
 
+def _close_popups(ctl, main, before, rounds=5):
+    """Escape down the menu chain until no window opened after `before` is left (Escape only ever
+    goes to Studio). Some close by themselves a moment later, so look again after each press."""
+    for _ in range(rounds):
+        if not _new_popups(ctl, before):
+            return True
+        if not _escape(ctl, main):
+            return False
+        ctl.sleep(0.3)
+    return not _new_popups(ctl, before)
+
+
 def _menu_with_submenu(ctl, r, main, note, how, before=None):
     """After the menu opened: "Save to Roblox" itself, or inside the "Save / Export" submenu
     (newer Studio). Returns its rect or None."""
@@ -311,14 +323,48 @@ def _menu_with_submenu(ctl, r, main, note, how, before=None):
     if not sub:
         return None
     note(f"the menu ({how}) has a \"Save / Export\" submenu: opening it")
+    before_sub = {w["id"] for w in ctl.d.studio_windows()}
     ctl._click_screen((sub[0] + sub[2]) // 2, (sub[1] + sub[3]) // 2, "left", False, main)
-    menu = _wait_menu(ctl, r, 3.0, before)
+    menu = _wait_menu(ctl, r, 1.5, before)
+    if not menu:  # Windows can't read this submenu's items at all: read it off the screen
+        menu = _ocr_submenu(ctl, r, before_sub, note)
     if not menu and ctl.d.studio_in_front():
-        ctl.d.press("right")  # keyboard: open the highlighted submenu
-        menu = _wait_menu(ctl, r, 2.0, before)
+        ctl.d.press("right")  # keyboard: open the highlighted submenu, then read it again
+        menu = _wait_menu(ctl, r, 1.0, before) or _ocr_submenu(ctl, r, before_sub, note)
     if menu:
         note("the \"Save / Export\" submenu has \"Save to Roblox\"")
     return menu
+
+
+def _ocr_submenu(ctl, r, before, note, secs=2.5):
+    """The "Save to Roblox..." line in a submenu window that opened after `before`, read off the
+    screen. Only a line that reads "Save to Roblox" counts (never "Save to File...")."""
+    if not hasattr(ctl.d, "ocr"):
+        return None
+    want = [_ocr_key(x) for x in r["menu_item"]]
+    t = _Timer(ctl)
+    read = []
+    while True:
+        pops = _new_popups(ctl, before)
+        # the menu itself, not its empty shadow window: titled first, then the smallest
+        pops.sort(key=lambda w: (not (w.get("title") or "").strip(),
+                                 (w["rect"][2] - w["rect"][0]) * (w["rect"][3] - w["rect"][1])))
+        for w in pops:
+            lines = ctl.d.ocr(w["rect"])
+            if lines is None:
+                note("can't read the submenu: Windows text recognition isn't available")
+                return None
+            read += [text for text, _ in lines]
+            for text, rect in lines:
+                k = _ocr_key(text).rstrip(".…")
+                if any(k.startswith(x) for x in want) and "file" not in k:
+                    return [w["rect"][0] + 4, rect[1], w["rect"][2] - 4, rect[3]]
+        if t.elapsed() >= secs:
+            break
+        t.sleep(0.5)
+    if read:
+        note("read the submenu off the screen: " + ", ".join(dict.fromkeys(read)))
+    return None
 
 
 def _open_menu(ctl, r, item, row, main, note):
@@ -336,7 +382,7 @@ def _open_menu(ctl, r, item, row, main, note):
     can_deselect = bool(b and b.connected() and item.get("id"))
     # 1. right-click the row as it is (the plugin just confirmed it's the selected item), like a
     #    person does; 2. the same after clearing the selection; 3. the keyboard's menu key
-    methods = ["right-click", "right-click (selection cleared)", "menu key"] if can_deselect else ["menu key", "right-click"]
+    methods = ["right-click (selection cleared)", "right-click", "menu key"] if can_deselect else ["menu key", "right-click"]
     tried = []
     for how in methods:
         ctl._bring_front(main)
@@ -374,9 +420,7 @@ def _open_menu(ctl, r, item, row, main, note):
         seen_wins = ", ".join(f"\"{p['title']}\" {p['rect'][2] - p['rect'][0]}x{p['rect'][3] - p['rect'][1]}" for p in popups)
         if offered and not popups:
             _escape(ctl, main)  # a menu Windows lists but whose window we can't tell apart
-        for _ in range(3):  # close the menu and any open submenu (Escape only ever goes to Studio)
-            if not _new_popups(ctl, before_menu) or not _escape(ctl, main):
-                break
+        _close_popups(ctl, main, before_menu)
         text_menu = _is_text_menu(offered)
         _leave_rename(ctl, main, cx, cy, note)
         tried.append(f"{how} at x={cx}, y={cy}: "
@@ -465,6 +509,7 @@ def _screen_rows(ctl, item, note):
 
 def _open_dialog(ctl, r, item, note):
     """Open Save to Roblox for the selected item and check it really opened. Returns the window."""
+    start_ids = {w["id"] for w in ctl.d.studio_windows()}
     skip = _not_form_windows(ctl)
     dlg = _dialog(ctl, r, skip)
     if dlg is not None and _is_form(ctl, r, dlg):
@@ -541,6 +586,9 @@ def _open_dialog(ctl, r, item, note):
         note(f"opened \"{dlg['title']}\" (try {attempt})")
         return dlg
 
+    m = _main(ctl)
+    if m is not None:
+        _close_popups(ctl, m, start_ids)  # never leave a menu open behind a STOPPED
     raise FillError("open", f"Save to Roblox didn't open after {attempts} tries: {last[1]}.", detail=last[0],
                     windows=_titles(ctl))
 

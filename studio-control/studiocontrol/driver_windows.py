@@ -678,6 +678,9 @@ class WindowsDriver:
             if max(img.width, img.height) > limit:
                 scale = limit / max(img.width, img.height)
                 img = img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))))
+            elif max(img.width, img.height) < 700:  # a small pop-up menu: OCR reads big text better
+                scale = 3.0
+                img = img.resize((img.width * 3, img.height * 3))
             out = asyncio.run(self._ocr(img, rect, scale))
             return out
         except Exception:  # noqa: BLE001

@@ -59,7 +59,9 @@ screenshot.
 - `click X Y`, `click X Y --right`, `click X Y --double`. Coordinates are pixels in your latest
   `shot` of that window.
 - `type "text"` pastes into the focused box. For long text use `type --file path`.
-- `key tab`, `key ctrl+a`, `key escape`, and so on.
+- `key tab`, `key ctrl+a`, `key escape`, and so on. Add `--window ID` to send it to a particular
+  Studio window (keys go to the window of your latest `shot`, or Studio's front window if that one
+  has closed).
 - `select "Creator" "Secret Co"` picks a dropdown option by name.
 - `windows` lists the windows. Pop-ups such as Save to Roblox are often their own window, so use
   `text --window ID` or `shot --window ID` for that one.

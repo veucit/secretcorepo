@@ -1,0 +1,8 @@
+.venv/
+control_settings.json
+control.log
+zones.json
+done.json
+upload_list.json
+__pycache__/
+.ruff_cache/

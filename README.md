@@ -55,7 +55,9 @@ The plugin opens on one simple screen. Everything else is under **Advanced tools
    master and every color together; **Remember my tweak** saves it for that hair type.
 7. **Upload**: **Get next item ready** selects the next ready color and puts its title in the box,
    selected for Ctrl+C. **Copy list for the helper** makes the list the
-   [Windows upload helper](helper/README.md) reads.
+   [Windows upload helper](helper/README.md) reads. The same list also feeds
+   [Studio Control](studio-control/README.md), which lets an AI agent such as Grok Bot see and
+   click Studio over Tailscale. It fills the form and never clicks Submit, pays, or deletes anything.
 
 First run needs no settings: Hair, HairAttachment, Classic body scale, Wolfcut, and the Secret Co
 name/description templates are the defaults. Uploads in Easy mode are real assets you own (meshes
@@ -309,6 +311,7 @@ Tools (pinned in `rokit.toml`): Rojo 7.7.1, Lune 0.11.2, Selene 0.33.0.
 ./scripts/build.sh     # -> build/SecretCoUGCSetup.rbxmx and .rbxm
 ./scripts/test.sh      # selene lint + unit tests + end-to-end smoke test
 cd helper && python3 -m unittest discover -s tests -t .   # Windows helper logic (29 tests, any OS)
+cd studio-control && python3 -m unittest discover -s tests -t .   # Studio Control rules + HTTP + client (25 tests, any OS)
 ```
 
 - **Unit tests** (`tests/*.spec.luau`, 179 tests, including the PNG decoder checked against
@@ -414,6 +417,9 @@ Dec 2026. The pages used were `avatar/rigid-accessories/specifications.md`,
     1024 px are scaled to 1024 because of the EditableImage limit.
 17. **Windows helper:** calibrate on your Studio version; whether Windows can "see" the Save to
     Roblox window decides between control detection and the screenshot fallback.
+18. **Studio Control:** check that Windows names Studio's buttons (a Submit click must come back
+    REFUSED). If it doesn't, mark Submit with Ctrl+Alt+B. Also check that screenshots and clicks
+    line up at your display scaling.
 
 ## Limitations
 

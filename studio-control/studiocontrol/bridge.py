@@ -31,13 +31,40 @@ class Bridge:
         self._results = {}
         self._cancelled = set()
         self._cv = threading.Condition()
+        self.copies = {}  # plugin copy -> {"at", "version", "ops"}: Studio may load two copies
+
 
     def connected(self):
         return self.last_sync is not None and self.clock() - self.last_sync < PLUGIN_TIMEOUT
 
     # plugin side --------------------------------------------------------------------------
+    def _live_copies(self):
+        now = self.clock()
+        return {k: v for k, v in self.copies.items() if now - v["at"] < PLUGIN_TIMEOUT}
+
+    def plugin_info(self):
+        """Which copies of the plugin are talking to us, and a warning if that's a problem."""
+        with self._cv:
+            live = self._live_copies()
+        versions = sorted({v["version"] or "old (before 1.14)" for v in live.values()})
+        warn = None
+        if len(live) > 1:
+            warn = ("Studio is running " + str(len(live)) + " copies of the Secret Co plugin (" + ", ".join(versions)
+                    + "). Noah: in Studio's Plugins folder keep only SecretCoUGCSetup.rbxmx, delete the other copies, "
+                    "then restart Studio.")
+        elif live and not next(iter(live.values()))["ops"]:
+            warn = ("The Studio plugin is an old version (it can't open Save to Roblox itself). Noah: click "
+                    "\"Install / update Studio plugin\" in Studio Control, then restart Studio.")
+        return {"copies": len(live), "versions": versions, "warning": warn}
+
     def sync(self, data):
         with self._cv:
+            ops = data.get("ops") if isinstance(data.get("ops"), list) else None
+            key = str(data.get("instance") or "old")
+            self.copies[key] = {"at": self.clock(), "version": data.get("plugin_version") if ops else None, "ops": ops}
+            if not ops and any(v["ops"] for k, v in self._live_copies().items() if k != key):
+                # an older copy of the plugin is loaded next to a newer one: the newer one does the work
+                return {"commands": []}
             items = data.get("items")
             if isinstance(items, list):
                 self.items = [i for i in items if isinstance(i, dict)][:500]

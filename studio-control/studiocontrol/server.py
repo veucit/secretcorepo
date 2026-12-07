@@ -11,6 +11,7 @@ for it, on purpose.
   GET  /text?window=ID              the window's controls/text via UI Automation
   POST /focus     {"window": ID}
   POST /click     {"window": ID, "x": .., "y": .., "button": "left"|"right", "double": false}
+  POST /discard {"window": DIALOG}   close an upload form without uploading (Escape, then Discard)
   POST /await-upload {"window": DIALOG, "timeout": 60}   after fill-item: wait for Roblox's answer
   POST /click-text {"window": ID, "text": "Save to Roblox", "nth": null}   OCR the window, click that text
   POST /scroll    {"window": ID, "x": .., "y": .., "clicks": -3}
@@ -387,9 +388,15 @@ class Controller:
     def _words_at(self, seen, sx, sy, drawn):
         """Words read around a click spot, as pseudo-buttons for the safety rules. In a Studio-drawn
         pop-up, a bare number under the mouse is the upload fee button ("80" by a Robux icon): Submit."""
-        near = [(t, "Button") for t, r in seen if t and abs(((r[1] + r[3]) // 2) - sy) <= 22]
-        fee = [P.fee_number(t) for t, r in seen if P.fee_number(t) is not None
-               and r[0] - 30 <= sx <= r[2] + 30 and abs(((r[1] + r[3]) // 2) - sy) <= 22]
+        row = [(t, r) for t, r in seen if t and abs(((r[1] + r[3]) // 2) - sy) <= 22]
+
+        def gap(r):  # how far the spot is from the word, sideways (0 = on it)
+            return max(r[0] - sx, 0, sx - r[2])
+        row.sort(key=lambda tr: gap(tr[1]))  # the word under the mouse first: it's what gets clicked
+        near = [(t, "Button") for t, _ in row]
+        # the fee button: on its number or icon (within 30 px), or nearer to it than to any other word
+        fee = [P.fee_number(t) for i, (t, r) in enumerate(row)
+               if P.fee_number(t) is not None and (gap(r) <= 30 or i == 0)]
         if fee and drawn:
             near = [("Submit", "Button")] + near
             if self.mode == "full" and self.fee_hint is None:
@@ -446,6 +453,7 @@ class Controller:
             "mode": self.mode,
             "whole_computer": self.mode == "full" and self.whole,
             "plugin_connected": bool(self.bridge and self.bridge.connected()),
+            "plugin": self.bridge.plugin_info() if self.bridge else None,
             "full_access_time_left_s": left,
             "full_access_budget": self.budget if self.mode == "full" else None,
             "full_access_spent": self.spent if self.mode == "full" else None,
@@ -819,6 +827,44 @@ class Controller:
                 raise Refused("Noah has paused remote control.", 423)
             return fillitem.run(self, title, bool(submit), stop_at_confirm=bool(stop_at_confirm))
 
+    def discard_upload(self, wid=None):
+        """Close an upload form without uploading: Escape, then Roblox's own "Discard" button (read
+        off the screen). Never a click near the fee button."""
+        if not hasattr(self.d, "ocr"):
+            raise Refused("Windows OCR isn't available here, so I can't find the Discard button.")
+        with self._lock:
+            self._guard()
+            w = self._target_window(wid)
+            if w["id"] == 0 or "roblox studio" in (w.get("title") or "").lower():
+                raise Refused("That's Studio's main window, not an upload form.", 400)
+            before = {x["id"] for x in self.d.studio_windows()}
+            self._bring_front(w)
+            if not self.d.studio_in_front():
+                raise Refused("Roblox Studio isn't the window in front, so I won't press Escape.")
+            self.d.press("escape")
+            self.on_event(f"discard: Escape in window {w['id']}")
+            waited, clicked = 0.0, None
+            while waited < 6.0:
+                self.sleep(0.3)
+                waited += 0.3
+                wins = self.d.studio_windows()
+                if not any(x["id"] == w["id"] for x in wins):
+                    self.pending_uploads.pop(w["id"], None)
+                    return {"ok": True, "closed": True, "clicked": clicked}
+                if clicked:
+                    continue
+                pops = [x for x in wins if x["id"] not in before] or [x for x in wins if x["id"] == w["id"]]
+                for pw in pops:
+                    hits = [r for t, r in (self.d.ocr(pw["rect"]) or []) if "".join(t.lower().split()) == "discard"]
+                    if hits:
+                        r = max(hits, key=lambda rc: rc[1])  # the button, below the question
+                        self._click_screen((r[0] + r[2]) // 2, (r[1] + r[3]) // 2, "left", False, pw)
+                        clicked = "Discard"
+                        self.on_event("discard: clicked Discard")
+                        break
+            raise Refused("The upload window is still open after Escape" + (" and Discard" if clicked else "")
+                          + ". Take a shot and tell Noah.")
+
     def await_upload(self, wid, timeout=60):
         """After fill-item left a form (or the Pay & Submit question) for Noah: wait for Roblox's
         answer. Only what appeared since fill-item finished counts. On success the item is marked
@@ -1129,6 +1175,8 @@ def make_handler(controller, token, view_key=None):
                     self._send(200, controller.wait_for(b.get("window"), b.get("texts"), b.get("change", True), b.get("timeout", 30), b.get("shot", False), b.get("ocr")))
                 elif path == "/done":
                     self._send(200, controller.mark_done(b.get("title"), plugin=True))
+                elif path == "/discard":
+                    self._send(200, controller.discard_upload(b.get("window")))
                 elif path == "/await-upload":
                     self._send(200, controller.await_upload(b.get("window"), b.get("timeout", 60)))
                 else:

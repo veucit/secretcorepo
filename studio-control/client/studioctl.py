@@ -13,6 +13,7 @@ PC and answers in one line. Use `text` before `shot`; screenshots cost the most.
   studioctl fill-item "Title" [--submit] [--shot]   (or the item's id from `items`, e.g. item-3)
                                              fill that item's whole Save to Roblox form on the PC.
                                              --submit only works in Full Access (Noah turns it on).
+  studioctl discard --window ID                close an upload form without uploading (Escape, Discard)
   studioctl run-all [--submit [--stop-at-confirm]] [--limit N]
                                              fill-item every Ready item in turn; one JSON line each
                                              (with step times). Without --submit it waits for Noah
@@ -306,6 +307,8 @@ def main(argv=None):
     p.add_argument("--stop-at-confirm", action="store_true",
                    help="with --submit: click the fee button, then stop at Roblox's 'Pay & Submit' question for Noah")
     p.add_argument("--shot", action="store_true", help="also take one screenshot at the end")
+    p = sub.add_parser("discard")
+    p.add_argument("--window", type=int, help="the upload window (fill-item's \"dialog\")")
     p = sub.add_parser("run-all")
     p.add_argument("--submit", action="store_true", help="Full Access only, within its budget: also pay and submit each one")
     p.add_argument("--stop-at-confirm", action="store_true", help="with --submit: stop at each 'Pay & Submit' question for Noah")
@@ -512,6 +515,10 @@ def main(argv=None):
                                                     "jpeg_base64": base64.b64encode(img).decode()}})
             if not r["ok"]:
                 return 2
+        elif a.cmd == "discard":
+            body = {} if a.window is None else {"window": a.window}
+            r = post(url, key, "/discard", body)
+            print("discarded: the upload window is closed" + (" (clicked Discard)" if r.get("clicked") else ""))
         elif a.cmd == "run-all":
             return run_all(conf, url, key, a)
         elif a.cmd == "wait":

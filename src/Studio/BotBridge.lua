@@ -27,6 +27,7 @@ local Selection = game:GetService("Selection")
 local Root = script.Parent.Parent
 local Plain = require(Root.Core.Plain)
 local HelperQueue = require(Root.Core.HelperQueue)
+local BuildInfo = require(Root.Core.BuildInfo)
 local Store = require(script.Parent.Store)
 local Util = require(script.Parent.Util)
 local SchemaClean = require(script.Parent.SchemaClean)
@@ -63,6 +64,7 @@ function BotBridge.new(deps: Deps)
 	local okG, guid = pcall(function()
 		return HttpService:GenerateGUID(false)
 	end)
+	self.instance = if okG and type(guid) == "string" then guid else tostring(os.clock())
 	self.session = if okG and type(guid) == "string"
 		then string.lower(string.sub(guid, 1, 4))
 		else tostring(math.random(1000, 9999))
@@ -235,6 +237,10 @@ function BotBridge:snapshot()
 		selected = if isItem and selAcc then selAcc.Name else nil,
 		-- only when the Accessory itself (one of the items) is selected, not its folder or Handle
 		selected_id = if isItem and selAcc and sel[1] == selAcc then self:idFor(selAcc) else nil,
+		-- so Studio Control can tell this copy of the plugin apart from an older one loaded too
+		plugin_version = BuildInfo.version,
+		instance = self.instance,
+		ops = { "select", "is_selected", "prep", "open_save", "mark_uploaded" },
 	}
 end
 

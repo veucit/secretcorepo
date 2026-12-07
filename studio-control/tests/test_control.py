@@ -1620,6 +1620,30 @@ class FillItemTests(unittest.TestCase):
 
 
 class BridgeTests(unittest.TestCase):
+    def test_old_copy_of_the_plugin_is_left_out(self):
+        # Studio loaded an old copy of the plugin next to the new one: the old one answered
+        # "Unknown command open_save". Now only the new one gets commands and its items count.
+        b = bridge_mod.Bridge()
+        new = {"items": [dict(ITEM)], "instance": "n1", "plugin_version": "1.14", "ops": ["select", "open_save"]}
+        old = {"items": [], "selected": None}
+        b.sync(new)
+        b._pending.append({"id": 1, "op": "open_save", "title": "x"})
+        self.assertEqual(b.sync(old), {"commands": []})
+        self.assertEqual(len(b.items), 1)  # the old copy's empty list didn't replace it
+        self.assertEqual(len(b.sync(new)["commands"]), 1)
+        info = b.plugin_info()
+        self.assertEqual(info["copies"], 2)
+        self.assertIn("2 copies", info["warning"])
+        self.assertIn("1.14", info["versions"])
+
+    def test_old_plugin_alone_is_reported(self):
+        b = bridge_mod.Bridge()
+        b.sync({"items": []})
+        self.assertIn("old version", b.plugin_info()["warning"])
+        b2 = bridge_mod.Bridge()
+        b2.sync({"items": [], "instance": "a", "plugin_version": "1.14", "ops": ["open_save"]})
+        self.assertIsNone(b2.plugin_info()["warning"])
+
     def test_not_connected(self):
         b = bridge_mod.Bridge()
         self.assertFalse(b.command("select", "x")["ok"])
@@ -1777,6 +1801,40 @@ class OcrToolTests(unittest.TestCase):
         self.d.elements[(990, 770)] = [("Asset Configuration", "Window")]
         self.c.click(DIALOG, 490, 570)  # Cancel is fine
         self.assertIn(("click", 990, 770, "left", False), self.d.actions)
+
+    def test_fee_read_with_a_robux_glyph(self):
+        for text in ("@80", "© 80", "O80", "R$ 1,000"):
+            self.d.ocr_pages = [[(text, (880, 760, 910, 780)), ("Cancel", (960, 760, 1020, 780))]]
+            with self.assertRaises(Refused):
+                self.c.click_text(DIALOG, text)
+        self.c.screenshot(DIALOG)
+        self.d.ocr_spot = lambda rect: [("@80", (880, 760, 910, 780)), ("Cancel", (1000, 760, 1060, 780))]
+        for x in (850, 935, 945):  # the icon left of it, and past the number but nearer to it than to Cancel
+            self.d.elements[(x, 770)] = [("Asset Configuration", "Window")]
+            with self.assertRaises(Refused):
+                self.c.click(DIALOG, x - 500, 570)
+        self.d.elements[(1030, 770)] = [("Asset Configuration", "Window")]
+        r = self.c.click(DIALOG, 530, 570)
+        self.assertEqual(r["clicked"], "Cancel")  # names the word under the mouse, not "@80"
+
+    def test_discard_closes_the_form(self):
+        def press(key):
+            self.d.actions.append(("key", key))
+            if key == "escape":
+                self.d.wins.append({"id": 960, "title": "RobloxStudio", "rect": [600, 400, 900, 500]})
+        self.d.press = press
+        self.d.ocr_pages = [[("Discard changes?", (610, 410, 760, 426)), ("Keep editing", (620, 470, 700, 486)),
+                             ("Discard", (800, 470, 860, 486))]]
+
+        def on_click(x, y, button):
+            if (x, y) == (830, 478):
+                self.d.wins = [w for w in self.d.wins if w["id"] not in (960, DIALOG)]
+        self.d.on_click = on_click
+        r = self.c.discard_upload(DIALOG)
+        self.assertTrue(r["closed"])
+        self.assertEqual(r["clicked"], "Discard")
+        with self.assertRaises(Refused):
+            self.c.discard_upload(MAIN)
 
     def test_click_text_missing_lists_what_it_saw(self):
         self.d.ocr_pages = [[("Cancel", (900, 700, 960, 720))]]

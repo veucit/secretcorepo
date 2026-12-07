@@ -25,6 +25,8 @@ jobs:
         run: rokit install --no-trust-check
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Stamp plugin version
+        run: printf -- '-- Filled in by the GitHub build.\nreturn { version = "1.%s" }\n' "${{ github.run_number }}" > src/Core/BuildInfo.lua
       - name: Build plugin
         run: ./scripts/build.sh
       - name: Tests (lint, unit, smoke)

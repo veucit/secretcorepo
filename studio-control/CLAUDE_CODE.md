@@ -10,7 +10,8 @@ Studio Control lets you see Studio and click or type in it, through one tool in 
 ## Start
 
 Run `./studioctl.exe status`, then `./studioctl.exe items`. Tell Noah what you see before doing
-anything else. `./studioctl.exe --help` lists every command.
+anything else. `./studioctl.exe --help` lists every command. If `status` shows a `plugin` warning
+(an old plugin, or two copies of it loaded), tell Noah that warning word for word first.
 
 ## Work cheaply: read text, not pictures
 
@@ -77,6 +78,9 @@ screenshot.
   clicks that text in one call (add `--nth 2` if it's there twice). The Robux number on the fee
   button counts as Submit, so it's refused in normal mode. And
   `wait --ocr "Validation Succeeded" --window ID --timeout 120` waits until that text shows.
+- To close an upload form without uploading, run `discard --window ID` (the `dialog` id that
+  fill-item gives). It presses Escape and then Roblox's Discard button. Never click near the Robux
+  button to close it.
 - `windows` lists the windows. Pop-ups such as Save to Roblox are often their own window, so use
   `text --window ID` or `shot --window ID` for that one.
 - If AI helper mode is off, `list` and `done "Title"` use the list Noah loaded instead.

@@ -85,7 +85,8 @@ KNOWN_KEYS = {
 CLICKABLE_TYPES = {"Button", "SplitButton", "Hyperlink", "MenuItem", "CheckBox", "RadioButton", "TabItem", "ListItem"}
 
 # Words that mark a click as spending Robux in Full Access (counted against the budget).
-_FEE_RE = re.compile(r"^\W{0,2}(\d{1,3}(?:[,.]\d{3})*|\d{1,6})\W{0,2}$")
+# the Robux icon before the number is read as almost anything: "@", "©", "◎", "O", "R$"...
+_FEE_RE = re.compile(r"^[^\w\s]{0,3}\s?(?:[OoQRr][^\w\s]{0,2}\s?)?(\d{1,3}(?:[,.]\d{3})*|\d{1,6})\W{0,2}$")
 
 
 def fee_number(text):

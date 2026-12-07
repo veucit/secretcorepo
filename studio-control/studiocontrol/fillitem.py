@@ -515,7 +515,7 @@ def _await_dialog(ctl, r, before, skip, timeout, note, label):
     Returns (window, None) or (None, (detail, message))."""
     dlg, t = None, _Timer(ctl)
     while dlg is None and t.elapsed() < timeout:
-        t.sleep(0.5)
+        t.sleep(0.25)
         if ctl.paused:
             raise FillError("open", "Noah paused remote control.", detail="paused")
         dlg = _dialog(ctl, r, before | skip)
@@ -527,8 +527,8 @@ def _await_dialog(ctl, r, before, skip, timeout, note, label):
     if dlg is None:
         return None, ("no_window", f"no upload window opened within {timeout:g} s (Studio's windows: {', '.join(_titles(ctl))})")
     t = _Timer(ctl)
-    while not _is_form(ctl, r, dlg) and t.elapsed() < r["form_timeout_s"]:
-        t.sleep(0.5)
+    while not _is_form(ctl, r, dlg) and not _form_on_screen(ctl, dlg) and t.elapsed() < r["form_timeout_s"]:
+        t.sleep(0.3)  # Windows can't see into a Studio-drawn form, but its words show on screen
     if _blind(ctl, dlg, r):
         note(f"opened \"{dlg['title']}\" ({label}); Windows can't see inside it, so it's read off the screen")
         return dlg, None
@@ -658,6 +658,17 @@ def _problems(r, texts, baseline):
     hits = _matching(texts, r["error_text"])
     hits += [t for t in _matching(_new(texts, baseline), r.get("error_text_new") or []) if t not in hits]
     return hits
+
+
+def _form_on_screen(ctl, w):
+    """The upload form's own words ("Title" and "Description") can be read in that window."""
+    if not hasattr(ctl.d, "ocr"):
+        return False
+    try:
+        keys = {_ocr_key(t) for t, _ in (ctl.d.ocr(w["rect"]) or [])}
+    except Exception:  # noqa: BLE001
+        return False
+    return "title" in keys and "description" in keys
 
 
 def _blind(ctl, w, r=None):
@@ -1141,7 +1152,10 @@ def _run(ctl, title, submit, stop_at_confirm, times, t0):
         stage[0] = name
 
     from .version import VERSION
-    note(f"Studio Control {VERSION}")
+    info = ctl.bridge.plugin_info() if ctl.bridge and ctl.bridge.connected() else None
+    note(f"Studio Control {VERSION}" + (f", plugin {', '.join(info['versions'])}" if info else ""))
+    if info and info["warning"]:
+        note("WARNING: " + info["warning"])
 
     r = _recipe(ctl)
     try:

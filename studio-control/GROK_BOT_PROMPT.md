@@ -20,7 +20,7 @@ Then read `python3 /workspace/studioctl.py --help` and `python3 /workspace/studi
 **Work cheaply: read text, not pictures.** Screenshots cost the most. Use them only when text
 isn't enough.
 
-**The fast way (the plugin's Grok Bot mode is on), for each item:**
+**The fast way (the plugin's AI helper mode is on), for each item:**
 1. `items` lists every item as text: title, description, Hair, Secret Co, and status
    (**Ready** / **Needs fix** / **Uploaded**) with any problems in plain English.
 2. `fill-item "Title"` (or `fill-item item-3`, the id `items` shows, which is exact even when two
@@ -54,7 +54,7 @@ smaller) only if `text` isn't enough. Then do ONE action, and check with `text` 
 - `batch steps.json` runs many steps in one request (see `--help`).
 - `windows` lists the windows. Pop-ups such as Save to Roblox are often their own window, so
   `text --window ID` / `shot --window ID` that one.
-- If Grok Bot mode is off, `list` and `done "Title"` use the list Noah loaded instead.
+- If AI helper mode is off, `list` and `done "Title"` use the list Noah loaded instead.
 
 **Modes:** `status` shows `mode`. In **normal** mode follow the rules below exactly. Noah may turn
 on **full** mode himself on his PC, and you can't. Then, and only then, you may click Submit and

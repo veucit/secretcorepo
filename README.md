@@ -56,9 +56,9 @@ The plugin opens on one simple screen. Everything else is under **Advanced tools
 7. **Upload**: **Get next item ready** selects the next ready color and puts its title in the box,
    selected for Ctrl+C. **Copy list for the helper** makes the list the
    [Windows upload helper](helper/README.md) reads. The same list also feeds
-   [Studio Control](studio-control/README.md), which lets an AI agent such as Grok Bot see and
-   click Studio over Tailscale. It fills the form and never clicks Submit, pays, or deletes anything
-   unless you turn on its Full Access yourself. **Grok Bot mode** (a tick box in this step, off by
+   [Studio Control](studio-control/README.md), which lets an AI (Claude Code on this PC, or Grok Bot) see and
+   click Studio. It fills the form and never clicks Submit, pays, or deletes anything
+   unless you turn on its Full Access yourself. **AI helper mode** (a tick box in this step, off by
    default) lets Studio Control on this PC (localhost only) read every item and its Ready / Needs
    fix status as text, and ask the plugin to clean, select or mark an item uploaded. Each of those
    is one undo step.
@@ -315,7 +315,7 @@ Tools (pinned in `rokit.toml`): Rojo 7.7.1, Lune 0.11.2, Selene 0.33.0.
 ./scripts/build.sh     # -> build/SecretCoUGCSetup.rbxmx and .rbxm
 ./scripts/test.sh      # selene lint + unit tests + end-to-end smoke test
 cd helper && python3 -m unittest discover -s tests -t .   # Windows helper logic (29 tests, any OS)
-cd studio-control && python3 -m unittest discover -s tests -t .   # Studio Control rules + HTTP + client (80 tests, any OS)
+cd studio-control && python3 -m unittest discover -s tests -t .   # Studio Control rules + HTTP + client (104 tests, any OS)
 ```
 
 - **Unit tests** (`tests/*.spec.luau`, 187 tests, including the PNG decoder checked against
@@ -326,7 +326,7 @@ cd studio-control && python3 -m unittest discover -s tests -t .   # Studio Contr
   the description writer, hair-type placement, clipping analysis, break-even math, ID parsing/CSV and the
   market parser**. They use a small TestEZ-compatible runner (`tests/TestEZLite.luau`)
   so they run under Lune without Studio.
-- **Smoke test** (`tests/smoke.luau`, 165 checks, including Easy mode: pick → Make everything →
+- **Smoke test** (`tests/smoke.luau`, 169 checks, including Easy mode: pick → Make everything →
   results → Fix everything → tweak/remember → preview → next item → helper list → FBX path → mode switch): loads the *built* `.rbxm`, runs every module against a
   mocked Studio API, and clicks through the whole workflow in the real UI. The steps are import, master,
   fit, preview, recolors, thumbnail, validate, select next, mark uploaded, export, presets, legacy mode,

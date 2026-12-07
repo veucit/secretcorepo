@@ -1,4 +1,4 @@
-"""Bridge between the Studio plugin's "Grok Bot mode" and Studio Control.
+"""Bridge between the Studio plugin's "AI helper mode" and Studio Control.
 
 Local only: it listens on 127.0.0.1 (this PC), never on Tailscale, and has no screen access.
 The plugin polls it about once a second:
@@ -29,6 +29,7 @@ class Bridge:
         self._next_id = 1
         self._pending = []
         self._results = {}
+        self._cancelled = set()
         self._cv = threading.Condition()
 
     def connected(self):
@@ -49,7 +50,11 @@ class Bridge:
 
     def result(self, data):
         with self._cv:
-            self._results[data.get("id")] = data
+            cid = data.get("id")
+            if cid in self._cancelled:  # answered too late: whoever asked has moved on
+                self._cancelled.discard(cid)
+                return {"ok": True}
+            self._results[cid] = data
             self._cv.notify_all()
         return {"ok": True}
 
@@ -57,7 +62,7 @@ class Bridge:
     def command(self, op, title, timeout=8.0, wait=None, item=None):
         """Queue a command for the plugin and wait for its answer. Returns the result dict."""
         if not self.connected():
-            return {"ok": False, "message": "The plugin's Grok Bot mode isn't on (Studio > Secret Co UGC Setup > Grok Bot mode)."}
+            return {"ok": False, "message": "The plugin's AI helper mode isn't on (Studio > Secret Co UGC Setup > tick \"AI helper mode\")."}
         with self._cv:
             cid = self._next_id
             self._next_id += 1
@@ -69,7 +74,10 @@ class Bridge:
             while cid not in self._results:
                 left = end - self.clock()
                 if left <= 0:
+                    queued = any(c["id"] == cid for c in self._pending)
                     self._pending = [c for c in self._pending if c["id"] != cid]
+                    if not queued:  # the plugin already took it: drop its late answer
+                        self._cancelled.add(cid)
                     return {"ok": False, "message": "The plugin didn't answer in time. Is Studio busy?"}
                 (wait or self._cv.wait)(min(left, 0.5))
             return self._results.pop(cid)
@@ -105,8 +113,16 @@ def make_handler(bridge):
             if self.client_address[0] not in ("127.0.0.1", "::1"):
                 self._send(403, {"error": "local only"})
                 return
-            n = int(self.headers.get("Content-Length") or 0)
-            if n > 2 * 1024 * 1024:
+            # Only the Studio plugin talks here. A web page in a browser always sends an Origin
+            # header (and can't send application/json without asking first), so it's refused.
+            if self.headers.get("Origin") or "application/json" not in (self.headers.get("Content-Type") or ""):
+                self._send(403, {"error": "plugin only"})
+                return
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = -1
+            if n < 0 or n > 2 * 1024 * 1024:
                 self._send(413, {"error": "too big"})
                 return
             try:

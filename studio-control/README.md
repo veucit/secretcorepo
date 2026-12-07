@@ -1,7 +1,8 @@
-# Secret Co Studio Control (lets Grok Bot use Studio on this PC)
+# Secret Co Studio Control (lets an AI use Studio on this PC)
 
-A small program on Noah's Windows PC. It lets an AI (Grok Bot) **see Roblox Studio and click/type
-in it** over a private Tailscale connection, so it can fill in Save to Roblox for each item.
+A small program on Noah's Windows PC. It lets an AI **see Roblox Studio and click/type in it**, so
+it can fill in Save to Roblox for each item. The AI is **Claude Code on the same PC** (recommended,
+no Tailscale needed), or Grok Bot on another computer over a private Tailscale connection.
 
 **What the AI can't do in Normal mode (the default), whatever it's told:**
 - see or touch any app except Roblox Studio
@@ -11,6 +12,28 @@ in it** over a private Tailscale connection, so it can fill in Save to Roblox fo
 
 **In Normal mode you always click Submit and pay the fee yourself.** Full Access (below) changes
 that, only when you turn it on.
+
+## Claude Code on this PC (recommended)
+
+1. Download **SecretCoStudioControl.exe** from the repo's **Releases** page and run it. It installs
+   the Studio plugin by itself.
+2. Click **Set up / update Claude Code folder**. It makes `%USERPROFILE%\SecretCo AI` with:
+   - `studioctl.exe`: the one command Claude Code uses;
+   - `studioctl.json`: this PC's address (127.0.0.1) and key;
+   - `CLAUDE.md`: the instructions and hard rules;
+   - `.claude\settings.json`: lets Claude Code run `studioctl.exe` without asking each time, and
+     stops it touching Studio Control's settings or calling it any other way.
+3. In Studio, run the plugin's **Make everything** and tick **AI helper mode** (Easy mode, step 7).
+   The first time, Studio may ask whether the plugin may use **localhost**; click **Allow**.
+4. Open Claude Code in that folder (Claude desktop app → Code → pick the folder, or in a terminal
+   `cd "%USERPROFILE%\SecretCo AI"` then `claude`). Say **start**.
+
+Each new exe refreshes `studioctl.exe` and `CLAUDE.md` in that folder when it starts. Keep Claude
+Code's normal permission mode, so it asks before anything other than `studioctl.exe`.
+
+**Claude Code can't turn on Full Access.** Studio Control refuses every click, key or typing aimed
+at its own window, even in whole-computer Full Access, and Full Access can't be switched on over
+the connection at all. Only you can, by typing FULL ACCESS in that window.
 
 ## Easiest: the one exe
 
@@ -37,11 +60,11 @@ the new one. You still need **Tailscale** (below). Python is only needed to run 
 1. Open Studio and run the plugin's **Make everything**.
 2. Double-click **run.bat**. The control window shows the **Address** and **Key**, and lists
    every action the AI takes.
-3. In the plugin (Easy mode, step 7) tick **Grok Bot mode**. The control window says
+3. In the plugin (Easy mode, step 7) tick **AI helper mode**. The control window says
    **plugin connected**. Grok Bot can now read every item (title, description, Ready / Needs fix)
    as text and ask the plugin to clean and select an item. The first time, Studio may ask whether
    the plugin may use **localhost**; click **Allow**. Everything stays on this PC.
-   (Without Grok Bot mode: click **Copy list for the helper**, press **Ctrl+C**, then click
+   (Without AI helper mode: click **Copy list for the helper**, press **Ctrl+C**, then click
    **Load upload list**.)
 4. The first time only, paste the prompt from **GROK_BOT_PROMPT.md** into Grok Bot, with the
    Address and Key filled in.

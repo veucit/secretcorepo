@@ -39,7 +39,9 @@ function Util.record(name: string, fn: () -> ...any): ...any
 			if results[1] then Enum.FinishRecordingOperation.Commit else Enum.FinishRecordingOperation.Cancel
 		)
 	else
-		ChangeHistoryService:SetWaypoint(name)
+		pcall(function()
+			ChangeHistoryService:SetWaypoint(name)
+		end)
 	end
 	if not results[1] then
 		warn("[Secret Co UGC] " .. name .. " failed: " .. tostring(results[2]))

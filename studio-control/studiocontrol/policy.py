@@ -25,7 +25,7 @@ import re
 DEFAULT_BLOCKED_CLICK_WORDS = [
     "submit", "upload", "buy", "purchase", "pay", "payment", "confirm", "publish", "checkout",
     "robux", "r\\$", "price", "sell", "sale", "on sale", "place order", "subscribe", "premium",
-    "delete", "remove", "cut",
+    "delete", "remove", "cut", "create",
 ]
 
 # Buttons blocked when this is their WHOLE name (a fee confirmation may just say "OK").
@@ -51,12 +51,18 @@ HARD_BLOCK_LOCK_WORDS = {
     "buy_robux_premium": ["buy robux", "get robux", "premium", "billing", "credit card", "payment method", "insufficient", "add funds", "gift card"],
 }
 HARD_BLOCK_KEYS = {"delete": {"delete", "shift+delete", "ctrl+x", "ctrl+delete"}}
+# ...and any key combo ending in one of these (Backspace deletes the selection in Studio's Explorer).
+HARD_BLOCK_LAST_KEYS = {"delete": {"delete", "backspace"}}
+# Whole-computer Full Access: in apps that aren't Studio (a browser...), real-money buttons stay blocked.
+NON_STUDIO_HARD_WORDS = ["buy", "buy now", "pay", "pay now", "payment", "checkout", "purchase", "place order",
+                         "subscribe", "add to cart", "add funds", "order now", "donate", "send money", "transfer"]
 DEFAULT_HARD_BLOCKS = {"prices_and_sales": True, "buy_robux_premium": True, "delete": True}
 
-# Keys the AI may press in Normal mode. Enter and Space (could press Submit) and Delete
-# (could delete Noah's originals in the Explorer) are deliberately missing.
+# Keys the AI may press in Normal mode. Enter and Space (could press Submit), Delete and Backspace
+# (both delete the selection in Studio's Explorer) are deliberately missing. To fix text, use
+# ctrl+a and type it again.
 ALLOWED_KEYS = {
-    "tab", "shift+tab", "escape", "backspace", "up", "down", "left", "right", "home",
+    "tab", "shift+tab", "escape", "up", "down", "left", "right", "home",
     "end", "pageup", "pagedown", "ctrl+a", "ctrl+c", "ctrl+z", "ctrl+y", "f2", "ctrl+home", "ctrl+end",
     "shift+up", "shift+down", "shift+left", "shift+right", "shift+home", "shift+end",
 }
@@ -77,7 +83,11 @@ KNOWN_KEYS = {
 CLICKABLE_TYPES = {"Button", "SplitButton", "Hyperlink", "MenuItem", "CheckBox", "RadioButton", "TabItem", "ListItem"}
 
 # Words that mark a click as spending Robux in Full Access (counted against the budget).
-SPEND_WORDS = ["submit", "upload", "buy", "purchase", "pay", "confirm", "checkout"]
+SPEND_WORDS = ["submit", "upload", "buy", "purchase", "pay", "confirm", "checkout", "create"]
+
+# Clicking a row in a tree/list is safe whatever the row is called (an item named "Buzz Cut Black"
+# must not look like the Cut command); menus and buttons are still checked.
+NAME_ONLY_TYPES = {"TreeItem", "DataItem"}
 
 MAX_TEXT = 6000
 
@@ -101,15 +111,23 @@ class Policy:
         self._hard_click_re = _word_regex(hard_click) if hard_click else None
         self._hard_lock_re = _word_regex(hard_lock) if hard_lock else None
         self._spend_re = _word_regex(SPEND_WORDS)
+        self._non_studio_re = _word_regex(NON_STUDIO_HARD_WORDS)
 
     def hard_block_names(self):
         return [k for k, v in self.hard.items() if v]
 
-    def blocked_click(self, chain, mode="normal"):
+    def blocked_click(self, chain, mode="normal", studio=True):
         """chain: [(name, control_type), ...] from the element under the mouse upwards.
         Returns the offending text, or None. Checks the element itself and the nearest
-        clickable ancestor (up to 4 levels), stopping at a Window/Pane."""
+        clickable ancestor (up to 4 levels), stopping at a Window/Pane.
+        studio=False (whole-computer Full Access, another app): real-money buttons are blocked too."""
         if not chain:
+            return None
+        if not studio:
+            for name, ctype in chain[:5]:
+                if name and self._non_studio_re.search(name):
+                    return name
+        if chain[0][1] in NAME_ONLY_TYPES:
             return None
 
         def allowed_menu(name, ctype):
@@ -157,6 +175,8 @@ class Policy:
         k = normalize_key(key)
         if mode != "full":
             return k in ALLOWED_KEYS
+        if self.hard.get("delete") and k and k.split("+")[-1] in HARD_BLOCK_LAST_KEYS["delete"]:
+            return False
         if not k:
             return False
         if whole_computer:

@@ -38,7 +38,7 @@ end
 	{ removed = {paths}, renamed = {"path -> name"}, remaining = Report }.
 ]]
 function SchemaClean.clean(acc: Instance, attachmentName: string)
-	local removed, renamed = {}, {}
+	local removed, renamed, kept = {}, {}, {}
 	for _ = 1, 4 do
 		local root, map, parents = SchemaClean.tree(acc)
 		local rep = Schema.check(root, attachmentName)
@@ -58,16 +58,31 @@ function SchemaClean.clean(acc: Instance, attachmentName: string)
 			end
 			local fix = Schema.fixFor(node, parents[node], handleClass, attachmentName)
 			local newName = string.match(fix, "^rename:(.+)$")
+			local parent = inst.Parent
+			if
+				not newName
+				and inst:IsA("Attachment")
+				and parent
+				and parent ~= acc
+				and parent:FindFirstChild(attachmentName) == nil
+			then
+				newName = attachmentName -- the handle needs its attachment: fix the name instead of removing it
+			end
 			if newName and inst.Name ~= newName then
 				table.insert(renamed, rep.extra[i] .. " -> " .. newName)
 				inst.Name = newName
+			elseif (parent == acc and inst:IsA("BasePart")) or string.lower(inst.Name) == "handle" then
+				-- never delete the item's own part (wrong class or name): leave it for a person to fix
+				if not table.find(kept, rep.extra[i]) then
+					table.insert(kept, rep.extra[i])
+				end
 			else
 				table.insert(removed, rep.extra[i])
 				inst:Destroy()
 			end
 		end
 	end
-	return { removed = removed, renamed = renamed, remaining = SchemaClean.report(acc, attachmentName) }
+	return { removed = removed, renamed = renamed, kept = kept, remaining = SchemaClean.report(acc, attachmentName) }
 end
 
 -- One line for the status bar / notes.

@@ -27,7 +27,7 @@ DEFAULTS = {
     # Screenshots for Grok Bot: JPEG at 1000 px wide is plenty to read the form and much cheaper.
     "screenshot_format": "jpeg",
     "screenshot_max_width": 1000,
-    # The plugin's Grok Bot mode talks to Studio Control here (this PC only).
+    # The plugin's AI helper mode talks to Studio Control here (this PC only).
     "bridge_port": 8766,
     # Noah's live view link uses this view-only key (made automatically).
     "view_key": "",
@@ -78,7 +78,8 @@ def tailscale_ip(addresses=None, run=subprocess.run):
     """This PC's Tailscale IPv4 address, or None."""
     exe = shutil.which("tailscale") or r"C:\Program Files\Tailscale\tailscale.exe"
     try:
-        out = run([exe, "ip", "-4"], capture_output=True, text=True, timeout=5)
+        kw = {"creationflags": 0x08000000} if os.name == "nt" else {}  # CREATE_NO_WINDOW: no console flash
+        out = run([exe, "ip", "-4"], capture_output=True, text=True, timeout=5, **kw)
         for line in (out.stdout or "").split():
             if is_tailscale(line.strip()):
                 return line.strip()
@@ -95,6 +96,22 @@ def tailscale_ip(addresses=None, run=subprocess.run):
     return None
 
 
+def listen_hosts(s, **kw):
+    """Where to listen: always 127.0.0.1 (Claude Code / an AI on this PC), plus the Tailscale address
+    when Tailscale is running (an AI on another computer). Returns (hosts, note)."""
+    hosts = ["127.0.0.1"]
+    h = s.get("host") or "tailscale"
+    if h in ("local", "localhost", "127.0.0.1"):
+        return hosts, "This PC only (host is \"local\")."
+    other, err = resolve_host(s, **kw)
+    if other and other not in hosts:
+        hosts.append(other)
+        return hosts, None
+    if err and h != "tailscale":
+        return hosts, err
+    return hosts, "Tailscale isn't running, so only an AI on THIS PC (Claude Code) can connect."
+
+
 def resolve_host(s, **kw):
     """(host, error). Refuses to listen on the open internet / home Wi-Fi by default."""
     h = s.get("host") or "tailscale"
@@ -103,6 +120,8 @@ def resolve_host(s, **kw):
         if not ip:
             return None, "Tailscale isn't running on this PC (no 100.x.x.x address). Install it from tailscale.com, sign in, then start me again."
         return ip, None
+    if h in ("local", "localhost"):
+        return "127.0.0.1", None
     if h in ("0.0.0.0", "::", ""):
         return None, "Listening on every network is not allowed. Use \"tailscale\" or \"127.0.0.1\"."
     return h, None

@@ -1,6 +1,6 @@
 """fill-item: does one item's whole Save to Roblox form on Noah's PC, without the AI looking.
 
-  1. (plugin's Grok Bot mode on) the plugin cleans + checks the item and selects it in Studio
+  1. (plugin's AI helper mode on) the plugin cleans + checks the item and selects it in Studio
   2. right-click the selected item in the Explorer > "Save to Roblox..."
   3. wait for a NEW Save to Roblox window (never the main Studio window) and check it has the
      Title box; if not, retry once and then say exactly which part failed
@@ -16,19 +16,31 @@ Studio's window uses other words.
 """
 
 DEFAULT_RECIPE = {
-    "dialog_titles": ["save to roblox", "asset configuration", "create", "upload", "publish", "configure"],
+    # Only the upload window's own titles: "publish"/"create" would also match Studio's Publish-a-place window.
+    "dialog_titles": ["save to roblox", "asset configuration", "asset config"],
     "menu_item": ["Save to Roblox"],
+    # In Roblox's order (create.roblox.com > Upload and publish): Content Type / Submit As first, then the
+    # asset type (that starts Roblox's validation), and only after validation Title, Description, Creator.
     "fields": [
+        {"choose": ["Content Type", "Submit As"], "option": ["Avatar Item", "Avatar Asset"], "optional": True},
+        {"choose": ["Asset Type", "Asset Category", "Category", "Accessory Type", "Subcategory", "Item Type", "Avatar Item Type"],
+         "option": ["{category}", "{category} Accessory", "{category} Accessories"]},
+        {"wait": "validation"},
         {"set": ["Title", "Name"], "value": "{title}"},
         {"set": ["Description"], "value": "{description}"},
-        {"choose": ["Asset Type", "Type"], "option": "Avatar Item", "optional": True},
-        {"choose": ["Category", "Accessory Type", "Subcategory", "Item Type", "Avatar Item Type"], "option": "{category}"},
         {"choose": ["Creator", "Owner", "Group", "Publish As", "Upload As"], "option": "{creator}"},
     ],
+    # Any of these means "this is the upload form" (the Title box only appears after validation).
+    "form_markers": {"edit": ["Title"], "combo": ["Content Type", "Submit As", "Asset Type", "Asset Category"]},
+    "validation_ok_text": ["validation successful", "validation passed", "passed validation"],
+    "validation_timeout_s": 90,
     "submit": ["Submit", "Save", "Upload", "Create"],
     "confirm": ["Confirm", "Buy", "Pay", "Purchase", "Submit", "OK", "Yes"],
     "success_text": ["success", "successfully", "uploaded", "submitted", "in review", "has been created", "has been saved"],
-    "error_text": ["error", "failed", "not part of the approved", "moderat", "rejected", "invalid", "exceed", "too many", "insufficient"],
+    # Always a problem, wherever it shows:
+    "error_text": ["error", "failed", "not part of the approved", "rejected", "insufficient", "could not", "couldn't"],
+    # Only a problem when it appears after we start (the form's own hints say "must not exceed..." etc.):
+    "error_text_new": ["invalid", "exceed", "too many", "too long", "moderat", "not allowed"],
     "dialog_timeout_s": 30,  # Studio's upload window can take a while to load the first time
     "form_timeout_s": 10,  # after it appears, how long to wait for its Title box
     "open_attempts": 2,
@@ -132,7 +144,11 @@ def _first_field(r):
 
 
 def _is_form(ctl, r, w):
-    return ctl.d.find_control(w["id"], "edit", _first_field(r)) is not None
+    m = r.get("form_markers") or {"edit": _first_field(r)}
+    for kind, labels in m.items():
+        if labels and ctl.d.find_control(w["id"], kind, labels) is not None:
+            return True
+    return False
 
 
 def _titles(ctl):
@@ -162,7 +178,7 @@ def _pick_row(ctl, item, note):
         rows = ctl.d.explorer_rows(item["title"]) if hasattr(ctl.d, "explorer_rows") else []
         if len(rows) == 1:
             return rows[0]["rect"], None
-        return None, ("no_selection", "nothing is selected in Studio's Explorer (turn on the plugin's Grok Bot mode, or select the item)")
+        return None, ("no_selection", "nothing is selected in Studio's Explorer (turn on the plugin's AI helper mode, or select the item)")
 
     rows = ctl.d.explorer_rows(item["title"]) if hasattr(ctl.d, "explorer_rows") else []
     if not rows:
@@ -208,10 +224,9 @@ def _open_dialog(ctl, r, item, note):
             stale = _dialog(ctl, r, _not_form_windows(ctl))
             if stale is not None:  # the window from the last try is open but was empty: give it more time
                 note(f"retrying: waiting again for \"{stale['title']}\" to show its form")
-                waited = 0.0
-                while not _is_form(ctl, r, stale) and waited < r["form_timeout_s"]:
-                    ctl.sleep(0.5)
-                    waited += 0.5
+                t = _Timer(ctl)
+                while not _is_form(ctl, r, stale) and t.elapsed() < r["form_timeout_s"]:
+                    t.sleep(0.5)
                 if _is_form(ctl, r, stale):
                     note(f"opened \"{stale['title']}\" (try {attempt})")
                     return stale
@@ -236,10 +251,9 @@ def _open_dialog(ctl, r, item, note):
         before = {w["id"] for w in ctl.d.studio_windows()}
         ctl._bring_front(main)
         ctl._click_screen((row[0] + row[2]) // 2, (row[1] + row[3]) // 2, "right", False, main)
-        menu, waited = None, 0.0
-        while menu is None and waited < 2.0:
-            ctl.sleep(0.4)
-            waited += 0.4
+        menu, t = None, _Timer(ctl)
+        while menu is None and t.elapsed() < 2.0:
+            t.sleep(0.4)
             menu = ctl.d.find_menu_item(r["menu_item"])
         if not menu:
             offered = ctl.d.menu_items() if hasattr(ctl.d, "menu_items") else []
@@ -253,10 +267,9 @@ def _open_dialog(ctl, r, item, note):
         note("clicked \"Save to Roblox...\" in the right-click menu")
 
         # c) a NEW window must appear (not the main Studio window)
-        dlg, waited = None, 0.0
-        while dlg is None and waited < r["dialog_timeout_s"]:
-            ctl.sleep(0.5)
-            waited += 0.5
+        dlg, t = None, _Timer(ctl)
+        while dlg is None and t.elapsed() < r["dialog_timeout_s"]:
+            t.sleep(0.5)
             if ctl.paused:
                 raise FillError("open", "Noah paused remote control.", detail="paused")
             dlg = _dialog(ctl, r, before | skip)
@@ -270,13 +283,15 @@ def _open_dialog(ctl, r, item, note):
                                  f" (Studio's windows: {', '.join(_titles(ctl))})")
             continue
 
-        # d) and it must actually be the form (its Title box is there)
-        waited = 0.0
-        while not _is_form(ctl, r, dlg) and waited < r["form_timeout_s"]:
-            ctl.sleep(0.5)
-            waited += 0.5
+        # d) and it must actually be the form (its boxes are there)
+        t = _Timer(ctl)
+        while not _is_form(ctl, r, dlg) and t.elapsed() < r["form_timeout_s"]:
+            t.sleep(0.5)
+        if _blind(ctl, dlg, r):
+            note(f"opened \"{dlg['title']}\" (try {attempt}), but Windows can't see inside it")
+            return dlg  # the fill step explains, with the screen text
         if not _is_form(ctl, r, dlg):
-            last = ("not_a_form", f"the window \"{dlg['title']}\" opened but has no {_first_field(r)[0]} box after {r['form_timeout_s']} s"
+            last = ("not_a_form", f"the window \"{dlg['title']}\" opened but has none of its usual boxes (Content Type, Asset Type, Title) after {r['form_timeout_s']} s"
                                   " (run `studioctl text --window " + str(dlg["id"]) + "` to see its labels)")
             continue
         note(f"opened \"{dlg['title']}\" (try {attempt})")
@@ -286,13 +301,58 @@ def _open_dialog(ctl, r, item, note):
                     windows=_titles(ctl))
 
 
-def _texts(ctl, wid):
+class _Timer:
+    """Counts real time AND the sleeps (tests use a fake sleep), so timeouts are honest on a slow PC."""
+
+    def __init__(self, ctl):
+        self.ctl, self.t0, self.slept = ctl, ctl.clock(), 0.0
+
+    def sleep(self, s):
+        self.ctl.sleep(s)
+        self.slept += s
+
+    def elapsed(self):
+        return max(self.slept, self.ctl.clock() - self.t0)
+
+
+def _texts(ctl, wid, values=False):
+    """The window's labels (and, with values=True, what's typed in its boxes)."""
     out = []
     for e in ctl.d.window_elements(wid) or []:
-        for k in ("name", "value"):
-            if e.get(k):
-                out.append(e[k])
+        if e.get("name"):
+            out.append(e["name"])
+        if values and e.get("value"):
+            out.append(e["value"])
     return out
+
+
+def _new(texts, baseline):
+    return [t for t in texts if t not in baseline]
+
+
+def _problems(r, texts, baseline):
+    hits = _matching(texts, r["error_text"])
+    hits += [t for t in _matching(_new(texts, baseline), r.get("error_text_new") or []) if t not in hits]
+    return hits
+
+
+def _blind(ctl, w, r=None):
+    """True when Windows can't see inside the window (Studio draws it itself)."""
+    if r is not None and _is_form(ctl, r, w):
+        return False
+    els = ctl.d.window_elements(w["id"]) or []
+    useful = [e for e in els if e.get("type") in ("Edit", "ComboBox", "Button", "Text", "CheckBox", "Document")]
+    return len(useful) < 3
+
+
+def _ocr_lines(ctl, w):
+    try:
+        found = ctl.d.ocr(w["rect"])
+    except Exception:  # noqa: BLE001
+        found = None
+    if not found:
+        return []
+    return [{"text": t, "x": (r[0] + r[2]) // 2 - w["rect"][0], "y": (r[1] + r[3]) // 2 - w["rect"][1]} for t, r in found][:80]
 
 
 def _matching(texts, words):
@@ -304,123 +364,216 @@ def _matching(texts, words):
     return hits
 
 
+def _wait_control(ctl, dlg, kind, labels, timeout):
+    t = _Timer(ctl)
+    while True:
+        c = ctl.d.find_control(dlg["id"], kind, labels)
+        if c or t.elapsed() >= timeout:
+            return c
+        t.sleep(0.5)
+
+
+def _wait_validation(ctl, r, dlg, note, baseline):
+    """After the asset type is picked, Roblox checks the item. Wait for it to pass (or its errors)."""
+    t = _Timer(ctl)
+    while True:
+        texts = _texts(ctl, dlg["id"])
+        errors = _problems(r, texts, baseline)
+        texts = _new(texts, baseline)
+        if errors:
+            raise FillError("check", "Roblox's upload check found problems.", detail="validation_failed", texts=errors[:10])
+        ok = _matching(texts, r["validation_ok_text"])
+        title_box = ctl.d.find_control(dlg["id"], "edit", _first_field(r))
+        if ok or (title_box and t.elapsed() >= 2.0):
+            note("Roblox's upload check passed" if ok else "the Title box is there (upload check done)")
+            return
+        if t.elapsed() >= r["validation_timeout_s"]:
+            if title_box:
+                return
+            raise FillError("check", f"Roblox's upload check didn't finish in {r['validation_timeout_s']} s.", detail="validation_timeout")
+        if ctl.paused:
+            raise FillError("check", "Noah paused remote control.", detail="paused")
+        t.sleep(1.0)
+
+
+def _set_box(ctl, dlg, labels, want):
+    """Put text in a box: straight through Windows (no clipboard) when it can, else click + paste.
+    Then read it back until it matches (Qt can be slow to paste)."""
+    if hasattr(ctl.d, "set_text") and ctl.d.set_text(dlg["id"], labels, want):
+        return True
+    ctrl = ctl.d.find_control(dlg["id"], "edit", labels)
+    if not ctrl:
+        return False
+    rr = ctrl["rect"]
+    ctl._click_screen((rr[0] + rr[2]) // 2, (rr[1] + rr[3]) // 2, "left", False, dlg)
+    ctl.d.press("ctrl+a")
+    ctl.d.paste(want)
+    t = _Timer(ctl)
+    got = None
+    while t.elapsed() < 2.0:
+        t.sleep(0.2)
+        got = ctl.d.control_value(dlg["id"], "edit", labels)
+        if got is None or _norm(got) == _norm(want):
+            return True
+    raise FillError("fill", f"The {labels[0]} box shows \"{(got or '')[:60]}\" instead of what I typed.")
+
+
 def run(ctl, title, submit=False):
+    from .server import Refused  # here, not at the top: server imports this module
+
     steps = []
+    stage = ["item"]
 
     def note(text):
         steps.append(text)
         ctl.on_event("fill-item: " + text)
 
+    def at(name):
+        stage[0] = name
+
     r = _recipe(ctl)
     try:
-        if submit and ctl.mode != "full":
-            raise FillError("submit", "Submitting needs Full Access, which only Noah can turn on. Fill without --submit and tell Noah it's ready.")
-        ctl._guard(wait=True)
-        item, from_plugin = _find_item(ctl, title)
-        item = dict(item)
-        item.setdefault("category", "Hair")
-
-        # 1. plugin: clean, check, select
-        if ctl.bridge and ctl.bridge.connected():
-            res = ctl.bridge.command("prep", item["title"], item=item.get("id"))
-            if not res.get("ok"):
-                raise FillError("prep", res.get("message") or "The plugin couldn't get the item ready.",
-                                problems=(res.get("item") or {}).get("problems"))
-            note(f"plugin selected \"{item['title']}\" ({res.get('message') or 'ready'})")
-        else:
-            note("plugin's Grok Bot mode is off - using whatever is selected in Studio")
-
-        # 2-3. open Save to Roblox (unless it's already open), and check it really opened
-        dlg = _open_dialog(ctl, r, item, note)
-        if dlg["id"] in _not_form_windows(ctl):  # never type into the main Studio window
-            raise FillError("open", "The window I found is Studio's main window, not Save to Roblox.", detail="main_window")
-        ctl._bring_front(dlg)
-
-        # 4-5. fill + verify
-        for f in r["fields"]:
+        try:
+            if submit and ctl.mode != "full":
+                raise FillError("submit", "Submitting needs Full Access, which only Noah can turn on. Fill without --submit and tell Noah it's ready.")
             ctl._guard(wait=True)
-            if "set" in f:
-                want = _fmt(f["value"], item)
-                ctrl = ctl.d.find_control(dlg["id"], "edit", f["set"])
-                if not ctrl:
-                    if f.get("optional"):
-                        continue
-                    raise FillError("fill", f"I couldn't find the {f['set'][0]} box. Use `studioctl text` to see the window's labels and tell Noah.")
-                rr = ctrl["rect"]
-                ctl._click_screen((rr[0] + rr[2]) // 2, (rr[1] + rr[3]) // 2, "left", False, dlg)
-                ctl.d.press("ctrl+a")
-                ctl.d.paste(want)
-                ctl.sleep(0.15)
-                got = ctl.d.control_value(dlg["id"], "edit", f["set"])
-                if got is not None and _norm(got) != _norm(want):
-                    raise FillError("fill", f"The {f['set'][0]} box shows \"{(got or '')[:60]}\" instead of what I typed.")
-                note(f"{f['set'][0]} set")
-            elif "choose" in f:
-                want = _fmt(f["option"], item)
-                bad = ctl.policy.blocked_click([(want, "ListItem")], ctl.mode)
-                if bad:
-                    raise FillError("fill", f"\"{want}\" isn't something I'm allowed to choose.")
-                chosen = None
-                for label in f["choose"]:
-                    res = ctl.d.select_uia(dlg["id"], label, want)
-                    if res:
-                        chosen = res["chosen"]
-                        break
-                if not chosen:
-                    if f.get("optional"):
-                        continue
-                    raise FillError("fill", f"I couldn't pick \"{want}\" for {f['choose'][0]}. Do it with `studioctl select \"{f['choose'][0]}\" \"{want}\" --at X Y`, then run fill-item again.")
-                note(f"{f['choose'][0]}: {chosen}")
+            item, from_plugin = _find_item(ctl, title)
+            item = dict(item)
+            item.setdefault("category", "Hair")
 
-        errors = _matching(_texts(ctl, dlg["id"]), r["error_text"])
-        if errors:
-            raise FillError("check", "Studio shows a problem in the window.", texts=errors[:10])
+            # 1. plugin: clean, check, select
+            at("prep")
+            if ctl.bridge and ctl.bridge.connected():
+                res = ctl.bridge.command("prep", item["title"], timeout=90, item=item.get("id"))
+                if not res.get("ok"):
+                    raise FillError("prep", res.get("message") or "The plugin couldn't get the item ready.",
+                                    problems=(res.get("item") or {}).get("problems"))
+                note(f"plugin selected \"{item['title']}\" ({res.get('message') or 'ready'})")
+            else:
+                note("the plugin's AI helper mode is off - using whatever is selected in Studio")
 
-        if not submit:
-            msg = f"\"{item['title']}\" is filled in. Noah: please check it and click Submit."
-            note(msg)
-            return {"ok": True, "stage": "filled", "message": msg, "window": dlg["id"], "steps": steps}
+            # 2-3. open Save to Roblox (unless it's already open), and check it really opened
+            at("open")
+            dlg = _open_dialog(ctl, r, item, note)
+            if dlg["id"] in _not_form_windows(ctl):  # never type into the main Studio window
+                raise FillError("open", "The window I found is Studio's main window, not Save to Roblox.", detail="main_window")
+            ctl._bring_front(dlg)
 
-        # 6. Full Access: submit + confirm
-        btn = ctl.d.find_control(dlg["id"], "button", r["submit"])
-        if not btn:
-            raise FillError("submit", "I couldn't find the Submit button.")
-        br = btn["rect"]
-        before = {w["id"] for w in ctl.d.studio_windows()}  # before clicking, so a fee pop-up counts as new
-        ctl._click_screen((br[0] + br[2]) // 2, (br[1] + br[3]) // 2, "left", False, dlg)
-        note("clicked Submit")
-        waited, confirmed = 0.0, False
-        while waited < r["result_timeout_s"]:
-            ctl.sleep(1.0)
-            waited += 1.0
-            if ctl.paused:
-                raise FillError("submit", "Noah paused remote control during the upload. Check Studio.")
-            new = [w for w in ctl.d.studio_windows() if w["id"] not in before]
-            texts = []
-            for w in new + [x for x in ctl.d.studio_windows() if x["id"] == dlg["id"]]:
-                texts += _texts(ctl, w["id"]) + [w["title"] or ""]
-            errors = _matching(texts, r["error_text"])
+            at("fill")
+            if _blind(ctl, dlg, r):
+                raise FillError(
+                    "fill",
+                    f"\"{dlg['title']}\" is open, but Windows can't see the boxes inside it (Studio draws this window itself). "
+                    "Fill it by hand: use the `ocr` list below (text + x/y in the window) or `shot`, then `click` / `type` / `select --at`.",
+                    detail="form_not_readable", window=dlg["id"], ocr=_ocr_lines(ctl, dlg))
+            baseline = set(_texts(ctl, dlg["id"]))  # words already on the form (hints like "must not exceed...")
+
+            # 4-5. fill + verify, in Roblox's order
+            for f in r["fields"]:
+                ctl._guard(wait=True)
+                if "wait" in f:
+                    at("check")
+                    _wait_validation(ctl, r, dlg, note, baseline)
+                    baseline = set(_texts(ctl, dlg["id"]))
+                    at("fill")
+                elif "set" in f:
+                    want = _fmt(f["value"], item)
+                    if not _wait_control(ctl, dlg, "edit", f["set"], 5.0) and not f.get("optional"):
+                        raise FillError("fill", f"I couldn't find the {f['set'][0]} box. Use `studioctl text` to see the window's labels.",
+                                        detail="no_box")
+                    if _set_box(ctl, dlg, f["set"], want):
+                        note(f"{f['set'][0]} set")
+                elif "choose" in f:
+                    options = f["option"] if isinstance(f["option"], list) else [f["option"]]
+                    wants = []
+                    for o in options:
+                        w = _fmt(o, item).strip()
+                        if w and w not in wants:
+                            wants.append(w)
+                    for w in wants:
+                        if ctl.policy.blocked_click([(w, "ListItem")], ctl.mode):
+                            raise FillError("fill", f"\"{w}\" isn't something I'm allowed to choose.")
+                    chosen = None
+                    for label in f["choose"]:
+                        for w in wants:
+                            res = ctl.d.select_uia(dlg["id"], label, w)
+                            if res:
+                                chosen = res["chosen"]
+                                break
+                        if chosen:
+                            break
+                    if not chosen:
+                        if f.get("optional"):
+                            continue
+                        raise FillError("fill", f"I couldn't pick \"{wants[0]}\" for {f['choose'][0]}. Do it with `studioctl select \"{f['choose'][0]}\" \"{wants[0]}\" --at X Y`, then run fill-item again.",
+                                        detail="no_choice")
+                    note(f"{f['choose'][0]}: {chosen}")
+
+            at("check")
+            errors = _problems(r, _texts(ctl, dlg["id"]), baseline)
             if errors:
-                raise FillError("submit", "Studio showed an error after Submit.", texts=errors[:10])
-            if new and not confirmed:
-                cb = ctl.d.find_control(new[0]["id"], "button", r["confirm"])
-                if cb:
-                    ctl._bring_front(new[0])
-                    cr = cb["rect"]
-                    ctl._click_screen((cr[0] + cr[2]) // 2, (cr[1] + cr[3]) // 2, "left", False, new[0])
-                    confirmed = True
-                    note(f"confirmed \"{cb.get('name') or 'OK'}\"")
-                    continue
-            ok_texts = _matching(texts, r["success_text"])
-            still_open = any(w["id"] == dlg["id"] for w in ctl.d.studio_windows())
-            if ok_texts or (not still_open and not new):
-                if ctl.bridge and ctl.bridge.connected():
-                    ctl.bridge.command("mark_uploaded", item["title"], item=item.get("id"))
-                ctl.mark_done(item["title"])
-                msg = f"\"{item['title']}\" uploaded" + (f" ({ok_texts[0][:80]})" if ok_texts else "") + "."
+                raise FillError("check", "Studio shows a problem in the window.", detail="form_error", texts=errors[:10])
+
+            if not submit:
+                msg = f"\"{item['title']}\" is filled in. Noah: please check it and click Submit."
                 note(msg)
-                return {"ok": True, "stage": "uploaded", "message": msg, "steps": steps, "spent": dict(ctl.spent)}
-        raise FillError("submit", "Nothing finished after Submit (60 s). Look at Studio.")
+                return {"ok": True, "stage": "filled", "message": msg, "window": dlg["id"], "steps": steps}
+
+            # 6. Full Access: submit + confirm
+            at("submit")
+            if ctl.mode != "full":
+                raise FillError("submit", "Full Access ended before Submit. Tell Noah the item is filled in.")
+            btn = ctl.d.find_control(dlg["id"], "button", r["submit"])
+            if not btn:
+                raise FillError("submit", "I couldn't find the Submit button.", detail="no_submit")
+            br = btn["rect"]
+            before = {w["id"] for w in ctl.d.studio_windows()}  # before clicking, so a fee pop-up counts as new
+            labels_before = set(_texts(ctl, dlg["id"]))
+            ctl._click_screen((br[0] + br[2]) // 2, (br[1] + br[3]) // 2, "left", False, dlg, spend_as="Submit")
+            note("clicked Submit")
+            t, confirmed = _Timer(ctl), False
+            while t.elapsed() < r["result_timeout_s"]:
+                t.sleep(1.0)
+                if ctl.paused:
+                    raise FillError("submit", "Noah paused remote control during the upload. Check Studio.")
+                wins = ctl.d.studio_windows()
+                new = [w for w in wins if w["id"] not in before]
+                texts = []
+                for w in new:
+                    texts += _texts(ctl, w["id"]) + [w["title"] or ""]
+                if any(x["id"] == dlg["id"] for x in wins):
+                    texts += _new(_texts(ctl, dlg["id"]), labels_before)
+                errors = _problems(r, texts, labels_before)
+                if errors:
+                    raise FillError("submit", "Studio showed an error after Submit.", detail="submit_error", texts=errors[:10])
+                if new and not confirmed:
+                    cb = ctl.d.find_control(new[0]["id"], "button", r["confirm"])
+                    if cb:
+                        if ctl.mode != "full":
+                            raise FillError("submit", "Full Access ended before the fee confirmation. Tell Noah.")
+                        ctl._bring_front(new[0])
+                        cr = cb["rect"]
+                        ctl._click_screen((cr[0] + cr[2]) // 2, (cr[1] + cr[3]) // 2, "left", False, new[0], spend_as="Confirm")
+                        confirmed = True
+                        note(f"confirmed \"{cb.get('name') or 'OK'}\"")
+                        continue
+                ok_texts = _matching(texts, r["success_text"])
+                if ok_texts:
+                    if ctl.bridge and ctl.bridge.connected():
+                        ctl.bridge.command("mark_uploaded", item["title"], item=item.get("id"))
+                    ctl.mark_done(item["title"])
+                    msg = f"\"{item['title']}\" uploaded ({ok_texts[0][:80]})."
+                    note(msg)
+                    return {"ok": True, "stage": "uploaded", "message": msg, "steps": steps, "spent": dict(ctl.spent)}
+                if not any(x["id"] == dlg["id"] for x in wins) and not new:
+                    # closed without saying it worked: could be done, could be cancelled - don't guess
+                    msg = (f"The upload window closed without a success message. \"{item['title']}\" is NOT marked uploaded: "
+                           "check Creator Hub > Creations, then run `done` (and the plugin's Mark uploaded) if it's there.")
+                    note(msg)
+                    return {"ok": True, "stage": "submitted_unconfirmed", "message": msg, "steps": steps, "spent": dict(ctl.spent)}
+            raise FillError("submit", f"Nothing finished after Submit ({r['result_timeout_s']} s). Look at Studio.", detail="submit_timeout")
+        except Refused as e:  # a safety check said no: report it as this step's stop
+            raise FillError(stage[0], f"Studio Control refused: {e}", detail="refused") from None
     except FillError as e:
         step = STEPS.get(e.stage, e.stage)
         msg = f"Stopped at step {step}: {e}"

@@ -1,8 +1,9 @@
 --[[
-	BotBridge: the plugin's "Grok Bot mode". Off by default.
+	BotBridge: the plugin's "AI helper mode" (for Claude Code / Grok Bot through Studio Control).
+	Off by default.
 
 	When on, the plugin talks to Secret Co Studio Control running on THIS PC
-	(http://localhost:8766 - never the internet), about once a second:
+	(http://127.0.0.1:8766 - never the internet), about once a second:
 	  - sends every staged item: title, description, Hair, Secret Co, status (Ready / Needs fix /
 	    Uploaded) and plain-English problems, so the AI can read them as cheap text
 	  - gives each item a unique id (so same-named items / folders never mix up) and its Explorer path
@@ -13,10 +14,11 @@
 	      prep           clean it for Roblox's upload check, check it, select it if Ready
 	      mark_uploaded  mark it uploaded (same as the Mark uploaded button)
 	Every change is one undo step. Nothing is ever deleted except what the upload cleanup
-	removes from the plugin's own staged copies.
+	removes from the plugin's own staged copies (never the item's own part).
 ]]
 
 local HttpService = game:GetService("HttpService")
+local ChangeHistoryService = game:GetService("ChangeHistoryService")
 local Selection = game:GetService("Selection")
 
 local Root = script.Parent.Parent
@@ -31,14 +33,15 @@ local Inspector = require(script.Parent.Inspector)
 
 local BotBridge = {}
 BotBridge.__index = BotBridge
-BotBridge.URL = "http://localhost:8766"
+-- 127.0.0.1, not "localhost": on Windows "localhost" can try ::1 first, which Studio Control doesn't use.
+BotBridge.URL = "http://127.0.0.1:8766"
 
 export type Deps = {
 	settings: () -> any, -- the working settings (style, typeKey, attachment, group...)
 	limits: () -> { [string]: number },
 	fitFor: (Accessory) -> any, -- { typeKey, attachment, bodyScale } for an item
 	onChange: (() -> ())?, -- refresh the UI after a change
-	onStatus: ((boolean) -> ())?, -- connected / not connected
+	onStatus: ((boolean, string?) -> ())?, -- connected / not connected (+ why: "permission", "not running")
 	http: any?, -- HttpService (tests pass a fake)
 }
 
@@ -48,9 +51,18 @@ function BotBridge.new(deps: Deps)
 	self.http = deps.http or HttpService
 	self.running = false
 	self.connected = false
+	self.gen = 0 -- bumps on every start/stop, so an old loop or a late reply can't act
 	self.cache = {} -- [wrapper] = { status, problems }
-	self.ids = setmetatable({}, { __mode = "k" }) -- [accessory] = unique id (this session)
+	self.ids = {} -- [accessory] = unique id (pruned when the accessory is gone)
 	self.nextId = 0
+	-- a per-session prefix: ids from before a plugin reload never match a different item
+	local okG, guid = pcall(function()
+		return HttpService:GenerateGUID(false)
+	end)
+	self.session = if okG and type(guid) == "string"
+		then string.lower(string.sub(guid, 1, 4))
+		else tostring(math.random(1000, 9999))
+	self.lastError = nil
 	return self
 end
 
@@ -59,7 +71,7 @@ function BotBridge:idFor(acc: Instance): string
 	local id = self.ids[acc]
 	if not id then
 		self.nextId += 1
-		id = "item-" .. self.nextId
+		id = self.session .. "-" .. self.nextId
 		self.ids[acc] = id
 	end
 	return id
@@ -77,18 +89,26 @@ local function pathOf(inst: Instance): { string }
 end
 BotBridge.pathOf = pathOf
 
+local function listed()
+	local out = {}
+	for _, e in Store.listItems() do
+		if e.accessory then
+			table.insert(out, e)
+		end
+	end
+	return out
+end
+
 -- By id when given (exact); else by title, refusing when two items share it.
 function BotBridge:entryFor(cmd): (any, string?)
 	local want = string.lower(cmd.title or "")
 	local hits = {}
-	for _, e in Store.listItems() do
-		if e.accessory then
-			if cmd.item and self:idFor(e.accessory) == cmd.item then
-				return e, nil
-			end
-			if not cmd.item and string.lower(e.accessory.Name) == want then
-				table.insert(hits, e)
-			end
+	for _, e in listed() do
+		if cmd.item and self:idFor(e.accessory) == cmd.item then
+			return e, nil
+		end
+		if not cmd.item and string.lower(e.accessory.Name) == want then
+			table.insert(hits, e)
 		end
 	end
 	if cmd.item then
@@ -119,37 +139,68 @@ local function onlySelected(acc: Instance): (boolean, string)
 	return false, if #sel == 0 then "nothing is selected" else "selected: " .. table.concat(names, "; ")
 end
 
-function BotBridge:check(e)
-	local fs = self.deps.fitFor(e.accessory)
-	local problems = EasyMode.validateItem(e.accessory, e.wrapper, fs, self.deps.limits())
-	Inspector.clearCache()
+local function problemTexts(problems)
 	local texts = {}
 	for _, p in problems do
 		if p.severity == "fail" then
 			table.insert(texts, p.text)
 		end
 	end
-	local info = { status = if Plain.hasFail(problems) then "Needs fix" else "Ready", problems = texts }
+	return texts
+end
+
+function BotBridge:check(e)
+	local fs = self.deps.fitFor(e.accessory)
+	local problems = EasyMode.validateItem(e.accessory, e.wrapper, fs, self.deps.limits())
+	local info = { status = if Plain.hasFail(problems) then "Needs fix" else "Ready", problems = problemTexts(problems) }
 	self.cache[e.wrapper] = info
 	return info
+end
+
+-- Items changed (Make everything, Fix all, edits): statuses are re-checked a few per sync.
+function BotBridge:invalidate()
+	self.cache = {}
+end
+
+function BotBridge:checkSome(n: number, gen: number?)
+	local done = 0
+	for _, e in listed() do
+		if done >= n or (gen and self.gen ~= gen) then
+			break
+		end
+		if not self.cache[e.wrapper] and Store.getMeta(e.wrapper, "Uploaded") ~= true then
+			pcall(function()
+				self:check(e)
+			end)
+			done += 1
+		end
+	end
+	if done > 0 then
+		Inspector.clearCache()
+	end
 end
 
 function BotBridge:snapshot()
 	local s = self.deps.settings()
 	local raw = {}
 	local entries = {}
-	for _, e in Store.listItems() do
-		if e.accessory then
-			local desc = Store.getMeta(e.wrapper, "Description")
-			self:idFor(e.accessory)
-			table.insert(raw, {
-				title = e.accessory.Name,
-				description = if type(desc) == "string" then desc else "",
-				typeKey = s.typeKey,
-				style = e.style,
-				color = e.color,
-			})
-			table.insert(entries, e)
+	local live = {}
+	for _, e in listed() do
+		local desc = Store.getMeta(e.wrapper, "Description")
+		local okFit, fs = pcall(self.deps.fitFor, e.accessory)
+		live[e.accessory] = true
+		table.insert(raw, {
+			title = e.accessory.Name,
+			description = if type(desc) == "string" then desc else "",
+			typeKey = if okFit and type(fs) == "table" and fs.typeKey then fs.typeKey else s.typeKey,
+			style = e.style,
+			color = e.color,
+		})
+		table.insert(entries, e)
+	end
+	for acc in self.ids do -- forget accessories that are gone
+		if not live[acc] and acc.Parent == nil then
+			self.ids[acc] = nil
 		end
 	end
 	local q = HelperQueue.build(raw, s.uploadGroupName, s.uploadGroupId)
@@ -173,36 +224,50 @@ function BotBridge:snapshot()
 		})
 	end
 	local sel = Selection:Get()
-	local acc = #sel == 1 and Store.accessoryFrom(sel[1])
-	local exact = acc and sel[1] == acc
+	local selAcc = if #sel == 1 then Store.accessoryFrom(sel[1]) else nil
+	local isItem = selAcc ~= nil and live[selAcc] == true
 	return {
 		items = items,
-		selected = if acc then acc.Name else nil,
-		selected_id = if exact then self:idFor(acc) else nil, -- only when the Accessory itself is selected
+		selected = if isItem and selAcc then selAcc.Name else nil,
+		-- only when the Accessory itself (one of the items) is selected, not its folder or Handle
+		selected_id = if isItem and selAcc and sel[1] == selAcc then self:idFor(selAcc) else nil,
 	}
 end
 
+local function busy(): boolean
+	local ok, res = pcall(function()
+		return ChangeHistoryService:IsRecordingInProgress()
+	end)
+	return ok and res == true
+end
+
 function BotBridge:run(cmd): (boolean, string, any)
+	if cmd.op == "deselect" then -- needs no item
+		Selection:Set({})
+		return true, "nothing selected", nil
+	end
 	local e, err = self:entryFor(cmd)
 	if not e then
 		return false, err or "Item not found.", nil
 	end
+	local where = { id = self:idFor(e.accessory), path = pathOf(e.accessory) }
 	if cmd.op == "select" then
 		Selection:Set({ e.accessory })
 		local ok, msg = onlySelected(e.accessory)
-		return ok, msg, { id = self:idFor(e.accessory), path = pathOf(e.accessory) }
-	elseif cmd.op == "deselect" then
-		Selection:Set({})
-		return true, "nothing selected", nil
+		return ok, msg, where
 	elseif cmd.op == "is_selected" then
 		local ok, msg = onlySelected(e.accessory)
-		return ok, msg, { id = self:idFor(e.accessory), path = pathOf(e.accessory) }
-	elseif cmd.op == "prep" then
+		return ok, msg, where
+	end
+	if (cmd.op == "prep" or cmd.op == "mark_uploaded") and busy() then
+		return false, "Studio is busy with another step (e.g. Make everything). Try again in a moment.", nil
+	end
+	if cmd.op == "prep" then
 		if Store.getMeta(e.wrapper, "Uploaded") == true then
 			return false, "That item is already marked uploaded.", nil
 		end
 		local fs = self.deps.fitFor(e.accessory)
-		local cleaned = Util.record("Clean for upload (Grok Bot)", function()
+		local cleaned = Util.record("Clean for upload (AI helper)", function()
 			local h = Util.findHandle(e.accessory)
 			if h then
 				AccessoryBuilder.resetPhysics(h)
@@ -210,7 +275,8 @@ function BotBridge:run(cmd): (boolean, string, any)
 			return SchemaClean.clean(e.accessory, fs.attachment)
 		end)
 		local info = self:check(e)
-		local note = cleaned and SchemaClean.summary(e.accessory.Name, cleaned)
+		Inspector.clearCache()
+		local note = if type(cleaned) == "table" then SchemaClean.summary(e.accessory.Name, cleaned) else nil
 		if info.status ~= "Ready" then
 			return false, "Needs fixing first: " .. table.concat(info.problems, " / "), info
 		end
@@ -219,50 +285,95 @@ function BotBridge:run(cmd): (boolean, string, any)
 		if not okSel then
 			return false, "Ready, but Studio didn't select it (" .. selMsg .. ").", info
 		end
-		info.id = self:idFor(e.accessory)
-		info.path = pathOf(e.accessory)
+		info.id = where.id
+		info.path = where.path
 		return true, if note then "ready (" .. note .. ")" else "ready", info
 	elseif cmd.op == "mark_uploaded" then
-		Util.record("Mark uploaded (Grok Bot)", function()
+		Util.record("Mark uploaded (AI helper)", function()
 			Store.setMeta(e.wrapper, "Uploaded", true)
 			Store.setMeta(e.wrapper, "UploadedAt", os.date("%Y-%m-%d"))
 		end)
-		return true, "marked uploaded", nil
+		return true, "marked uploaded", where
 	end
 	return false, "Unknown command " .. tostring(cmd.op), nil
 end
 
 local function post(self, path: string, body): any
+	local okE, encoded = pcall(function()
+		return self.http:JSONEncode(body)
+	end)
+	if not okE then
+		self.lastError = "couldn't encode the items: " .. tostring(encoded)
+		warn("[Secret Co UGC] AI helper: " .. self.lastError)
+		return nil
+	end
 	local ok, res = pcall(function()
 		return self.http:RequestAsync({
 			Url = BotBridge.URL .. path,
 			Method = "POST",
 			Headers = { ["Content-Type"] = "application/json" },
-			Body = self.http:JSONEncode(body),
+			Body = encoded,
 		})
 	end)
-	if not ok or not res or not res.Success then
+	if not ok then
+		local msg = string.lower(tostring(res))
+		if
+			string.find(msg, "permission", 1, true)
+			or string.find(msg, "not allowed", 1, true)
+			or string.find(msg, "denied", 1, true)
+		then
+			self.lastError = "permission"
+		else
+			self.lastError = "not running"
+		end
+		return nil
+	end
+	if not res or not res.Success then
+		self.lastError = "not running"
 		return nil
 	end
 	local okJ, data = pcall(function()
 		return self.http:JSONDecode(res.Body)
 	end)
-	return if okJ then data else nil
+	if not okJ or type(data) ~= "table" then
+		self.lastError = "bad reply"
+		return nil
+	end
+	self.lastError = nil
+	return data
+end
+
+function BotBridge:setConnected(c: boolean)
+	local was = self.connected
+	self.connected = c
+	if was ~= c and self.deps.onStatus then
+		pcall(self.deps.onStatus, c, self.lastError)
+	end
 end
 
 -- One sync: send the items, run whatever Studio Control asked for. Returns connected.
-function BotBridge:tick(): boolean
+function BotBridge:tick(gen: number?): boolean
+	local myGen = gen or self.gen
 	local reply = post(self, "/plugin/sync", self:snapshot())
-	local was = self.connected
-	self.connected = reply ~= nil
-	if was ~= self.connected and self.deps.onStatus then
-		self.deps.onStatus(self.connected)
+	if self.gen ~= myGen then -- stopped (or restarted) while waiting: ignore this reply
+		return false
 	end
+	self:setConnected(reply ~= nil)
 	if not reply then
 		return false
 	end
+	local cmds = reply.commands
+	if type(cmds) ~= "table" then
+		cmds = {}
+	end
 	local changed = false
-	for _, cmd in reply.commands or {} do
+	for _, cmd in cmds do
+		if self.gen ~= myGen then
+			return false
+		end
+		if type(cmd) ~= "table" then
+			continue
+		end
 		local okRun, ok, message, info = pcall(function()
 			return self:run(cmd)
 		end)
@@ -271,13 +382,13 @@ function BotBridge:tick(): boolean
 		end
 		changed = true
 		local item = nil
-		if info then
+		if type(info) == "table" then
 			item = { status = info.status, problems = info.problems, id = info.id, path = info.path }
 		end
-		post(self, "/plugin/result", { id = cmd.id, ok = ok, message = message, item = item })
+		post(self, "/plugin/result", { id = cmd.id, ok = ok == true, message = tostring(message), item = item })
 	end
 	if changed and self.deps.onChange then
-		self.deps.onChange()
+		pcall(self.deps.onChange)
 	end
 	return true
 end
@@ -287,17 +398,29 @@ function BotBridge:start()
 		return
 	end
 	self.running = true
-	-- Check every item once so the AI sees real statuses straight away.
-	for _, e in Store.listItems() do
-		if e.accessory and Store.getMeta(e.wrapper, "Uploaded") ~= true then
-			pcall(function()
-				self:check(e)
-			end)
-		end
+	self.gen += 1
+	local gen = self.gen
+	self:invalidate()
+	-- any undo step (Make everything, Fix all, a manual edit, undo/redo) can change statuses
+	self.conns = {}
+	for _, ev in { "OnRecordingFinished", "OnUndo", "OnRedo" } do
+		pcall(function()
+			table.insert(self.conns, (ChangeHistoryService :: any)[ev]:Connect(function()
+				self:invalidate()
+			end))
+		end)
 	end
 	task.spawn(function()
-		while self.running do
-			self:tick()
+		while self.running and self.gen == gen do
+			local ok, err = pcall(function()
+				self:tick(gen)
+				if self.connected and self.gen == gen then
+					self:checkSome(2, gen) -- a couple of items per sync: statuses fill in without freezing Studio
+				end
+			end)
+			if not ok then
+				warn("[Secret Co UGC] AI helper: " .. tostring(err))
+			end
 			task.wait(if self.connected then 1 else 3)
 		end
 	end)
@@ -305,10 +428,14 @@ end
 
 function BotBridge:stop()
 	self.running = false
-	if self.connected and self.deps.onStatus then
-		self.deps.onStatus(false)
+	self.gen += 1
+	for _, c in self.conns or {} do
+		pcall(function()
+			c:Disconnect()
+		end)
 	end
-	self.connected = false
+	self.conns = {}
+	self:setConnected(false)
 end
 
 return BotBridge

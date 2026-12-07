@@ -62,13 +62,19 @@ function App.new(plugin: Plugin, widget: DockWidgetPluginGui)
 				pcall(self.easy.refresh)
 			end
 		end,
-		onStatus = function(connected)
+		onStatus = function(connected, why)
+			local text = if connected
+				then "✓ Connected to Studio Control - the AI can see your items."
+				elseif why == "permission"
+					then "Studio blocked the plugin's connection to this PC. Allow it: Plugins tab > Manage Plugins > Secret Co UGC Setup > allow HTTP to 127.0.0.1."
+				else "Waiting for Studio Control (SecretCoStudioControl.exe) on this PC…"
 			if self.botStatusLabel then
-				self.botStatusLabel.Text = if connected
-					then "✓ Connected to Studio Control - Grok Bot can see your items."
-					else "Waiting for Studio Control (run.bat) on this PC…"
+				self.botStatusLabel.Text = text
 			end
-			self:status(if connected then "Grok Bot mode: connected to Studio Control" else "Grok Bot mode: Studio Control not found", if connected then "pass" else "warn")
+			self:status(
+				if connected then "AI helper mode: connected to Studio Control" else "AI helper mode: " .. text,
+				if connected then "pass" else "warn"
+			)
 		end,
 	})
 	local okBot, bot = pcall(function()
@@ -83,7 +89,7 @@ function App.new(plugin: Plugin, widget: DockWidgetPluginGui)
 	return self
 end
 
--- Grok Bot mode: share items with Studio Control on this PC (localhost only). Remembered.
+-- AI helper mode: share items with Studio Control on this PC (127.0.0.1 only). Remembered.
 function App:setBotMode(on: boolean)
 	self.botMode = on
 	pcall(function()

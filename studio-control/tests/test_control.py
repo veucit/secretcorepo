@@ -107,7 +107,7 @@ class FakeDriver:
         return None
 
     def element_chain(self, x, y):
-        return self.elements.get((x, y), [("", "Pane")])
+        return self.elements.get((x, y), [("Studio canvas", "Pane")])
 
     def studio_in_front(self):
         return self.front
@@ -190,10 +190,22 @@ class PolicyTests(unittest.TestCase):
         self.assertIsNone(self.p.blocked_click(chain))
 
     def test_keys(self):
-        for k in ("tab", "Shift+Tab", "ESC", "ctrl+a", "f2", "backspace", "ctrl+z"):
+        for k in ("tab", "Shift+Tab", "ESC", "ctrl+a", "f2", "ctrl+z"):
             self.assertTrue(P.key_allowed(k), k)
-        for k in ("delete", "del", "enter", "return", "space", "ctrl+enter", "alt+f4", "ctrl+v", "win+r", "ctrl+shift+esc", "ctrl+s"):
+        for k in ("backspace", "delete", "del", "enter", "return", "space", "ctrl+enter", "alt+f4", "ctrl+v", "win+r", "ctrl+shift+esc", "ctrl+s"):
             self.assertFalse(P.key_allowed(k), k)
+
+    def test_review_fixes(self):
+        self.assertIsNone(self.p.blocked_click([("Buzz Cut Black", "TreeItem")]))  # an item's name, not the Cut command
+        self.assertIsNone(self.p.blocked_click([("Sale Hair", "TreeItem")], "full"))
+        self.assertTrue(self.p.blocked_click([("Cut", "MenuItem")]))
+        self.assertTrue(self.p.blocked_click([("Create", "Button")]))  # can submit an upload
+        self.assertTrue(self.p.spend_click([("Create", "Button")]))
+        for k in ("backspace", "ctrl+shift+delete", "alt+delete", "ctrl+backspace"):
+            self.assertFalse(self.p.key_allowed(k, "full"), k)
+        self.assertTrue(self.p.blocked_click([("Buy now", "Button")], "full", studio=False))  # a browser
+        self.assertTrue(self.p.blocked_click([("Pay", "Hyperlink")], "full", studio=False))
+        self.assertIsNone(self.p.blocked_click([("Pay", "Button")], "full"))  # Studio's upload fee: allowed in Full Access
 
     def test_lock_words(self):
         self.assertTrue(self.p.lock_text(["Confirm Purchase", "x"]))
@@ -644,6 +656,24 @@ class WholeComputerTests(unittest.TestCase):
         self.d.front = False  # typing into a non-Studio window is fine in whole-computer mode
         self.c.type_text("hello", 555)
 
+    def test_never_studio_controls_own_window(self):
+        own = {"id": 777, "title": "Secret Co Studio Control", "rect": [1000, 0, 1400, 500], "foreground": False, "own": True}
+        self.d.others = self.d.others + [own]
+        self.c.enable_full("FULL ACCESS", 60, whole_computer=True)
+        self.assertNotIn(777, [w["id"] for w in self.c.windows()])
+        with self.assertRaises(Refused):
+            self.c.screenshot(777)
+        self.c.screenshot(0, 2560)
+        orig = self.d.root_at
+        self.d.root_at = lambda x, y: dict(own) if x >= 1000 else orig(x, y)
+        with self.assertRaises(Refused):
+            self.c.click(0, 1100, 100)  # clicking it through the whole-screen view
+        self.d.fg = 777
+        with self.assertRaises(Refused):
+            self.c.type_text("FULL ACCESS", 0)
+        with self.assertRaises(Refused):
+            self.c.key("enter", 0)
+
     def test_hard_blocks_still_apply_on_the_whole_computer(self):
         self.c.enable_full("FULL ACCESS", 60, whole_computer=True)
         self.c.screenshot(555)
@@ -668,7 +698,7 @@ class WholeComputerTests(unittest.TestCase):
 
 
 class PluginBridge:
-    """Answers bridge commands the way the plugin's Grok Bot mode would."""
+    """Answers bridge commands the way the plugin's AI helper mode would."""
 
     selected = False  # False = don't track selection (older tests)
 
@@ -698,6 +728,50 @@ ITEM = {"title": "Wolfcut Hair (Black)", "description": "Black wolfcut.\nSecond 
         "creator": "Secret Co", "status": "Ready", "problems": []}
 
 
+class UnreadableSpotTests(unittest.TestCase):
+    def setUp(self):
+        self.d = FakeDriver()
+        self.c = Controller(self.d, {"min_seconds_between_actions": 0}, sleep=lambda s: None)
+        self.c.screenshot(DIALOG)
+
+    def test_nameless_spot_refused_without_ocr(self):
+        self.d.elements[(600, 400)] = [("", "Pane")]
+        with self.assertRaises(Refused):
+            self.c.click(DIALOG, 100, 200)
+
+    def test_nameless_submit_read_by_ocr_is_refused(self):
+        self.d.elements[(600, 400)] = [("", "Pane")]
+        self.d.ocr_pages = [[("Submit", (560, 390, 640, 410))]]
+        with self.assertRaises(Refused) as e:
+            self.c.click(DIALOG, 100, 200)
+        self.assertIn("Submit", str(e.exception))
+
+    def test_nameless_text_box_read_by_ocr_is_fine(self):
+        self.d.elements[(600, 400)] = [("", "Pane")]
+        self.d.ocr_pages = [[("Title", (500, 390, 540, 410))]]
+        self.assertTrue(self.c.click(DIALOG, 100, 200)["ok"])
+
+    def test_budget_window_does_not_slide(self):
+        clock = [0.0]
+        c = Controller(self.d, {"min_seconds_between_actions": 0}, clock=lambda: clock[0], sleep=lambda s: None)
+        c.enable_full("FULL ACCESS", None, max_uploads=1)
+        c.screenshot(DIALOG)
+        self.d.elements[(600, 400)] = [("Submit", "Button")]
+        c.click(DIALOG, 100, 200)
+        for _ in range(3):  # more "Submit" clicks 80 s apart used to count as the same upload forever
+            clock[0] += 80
+            try:
+                c.click(DIALOG, 100, 200)
+            except Refused:
+                break
+        self.assertEqual(c.mode, "normal")
+
+    def test_scroll_over_dropdown_refused(self):
+        self.d.elements[(600, 400)] = [("Creator", "ComboBox")]
+        with self.assertRaises(Refused):
+            self.c.scroll(DIALOG, 100, 200, -3)
+
+
 class FillItemTests(unittest.TestCase):
     def setUp(self):
         self.d = FakeDriver()
@@ -718,7 +792,7 @@ class FillItemTests(unittest.TestCase):
                            ("edit", "Description"): {"rect": [600, 300, 1000, 400], "name": "Description"},
                            ("button", "Submit"): {"rect": [900, 740, 1000, 770], "name": "Submit"}}
         self.d.elements[(950, 755)] = [("Submit", "Button")]
-        self.d.uia_lists = {"Asset Type": ["Model", "Avatar Item"], "Category": ["Hat", "Hair"], "Creator": ["Noah", "Secret Co"]}
+        self.d.uia_lists = {"Content Type": ["Model", "Avatar Item"], "Asset Type": ["Hat Accessory", "Hair Accessory"], "Creator": ["Noah", "Secret Co"]}
         self.d.values = {"Title": ITEM["title"], "Description": ITEM["description"]}
         self.d.control_windows = {DIALOG, 303}  # like Studio: the form's boxes are only in the dialog
 
@@ -739,7 +813,9 @@ class FillItemTests(unittest.TestCase):
         pastes = [a[1] for a in self.d.actions if a[0] == "paste"]
         self.assertEqual(pastes, [ITEM["title"], ITEM["description"]])
         chosen = [a[1:] for a in self.d.actions if a[0] == "select"]
-        self.assertEqual(chosen, [("Asset Type", "Avatar Item"), ("Category", "Hair"), ("Creator", "Secret Co")])
+        self.assertEqual(chosen, [("Content Type", "Avatar Item"), ("Asset Type", "Hair Accessory"), ("Creator", "Secret Co")])
+        order = [a[0] for a in self.d.actions if a[0] in ("select", "paste")]
+        self.assertEqual(order, ["select", "select", "paste", "paste", "select"])  # Roblox's order: type, then title
         self.assertNotIn(("click", 950, 755, "left", False), clicks(self.d))  # never Submit in Normal mode
 
     def test_stops_on_plugin_problems(self):
@@ -785,8 +861,9 @@ class FillItemTests(unittest.TestCase):
                 self.d.controls[("button", "Confirm")] = {"rect": [700, 450, 800, 480], "name": "Confirm"}
                 self.d.elements[(750, 465)] = [("Confirm", "Button")]
                 self.d.popups = ["Upload for 750 Robux"]
-            elif (x, y) == (750, 465):  # Confirm -> both windows close
+            elif (x, y) == (750, 465):  # Confirm -> success message, then the windows close
                 self.d.wins = [w for w in self.d.wins if w["id"] not in (DIALOG, 303)]
+                self.d.wins.append({"id": 404, "title": "Upload successful", "rect": [600, 300, 900, 500]})
                 self.d.popups = []
                 state["confirmed"] = True
         self.d.on_click = on_click
@@ -797,6 +874,34 @@ class FillItemTests(unittest.TestCase):
         self.assertEqual(self.c.spent, {"uploads": 1, "robux": 750})
         self.assertIn(("mark_uploaded", ITEM["title"]), self.plugin_log)
         self.assertIn(ITEM["title"].lower(), self.c.done)
+
+    def test_closed_without_success_is_not_marked_uploaded(self):
+        self.c.enable_full("FULL ACCESS", 60, max_uploads=5)
+
+        def on_click(x, y, button):
+            if (x, y) == (105, 140):
+                self.d.wins.append({"id": DIALOG, "title": "Save to Roblox", "rect": [500, 200, 1100, 800]})
+            elif (x, y) == (950, 755):  # Submit -> window just closes (cancelled? crashed?)
+                self.d.wins = [w for w in self.d.wins if w["id"] != DIALOG]
+        self.d.on_click = on_click
+        r = self.c.fill_item(ITEM["title"], submit=True)
+        self.assertEqual(r["stage"], "submitted_unconfirmed")
+        self.assertNotIn(("mark_uploaded", ITEM["title"]), self.plugin_log)
+        self.assertNotIn(ITEM["title"].lower(), self.c.done)
+
+    def test_unreadable_form_returns_screen_text(self):
+        self.d.control_windows = set()  # Windows sees no boxes in the dialog
+        self.d.ocr_pages = [[("Title", (520, 260, 560, 280)), ("Submit", (900, 740, 1000, 770))]]
+        r = self.c.fill_item(ITEM["title"])
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["detail"], "form_not_readable")
+        self.assertEqual(r["ocr"][0], {"text": "Title", "x": 40, "y": 70})
+        self.assertEqual([a for a in self.d.actions if a[0] == "paste"], [])
+
+    def test_hint_text_on_the_form_is_not_an_error(self):
+        self.d.window_els = [{"type": "Text", "name": "Description must not exceed 1000 characters"}]
+        r = self.c.fill_item(ITEM["title"])
+        self.assertTrue(r["ok"], r)
 
     # --- the open step (Grok Bot's report: dialog never opened, then "couldn't find the Title box")
 
@@ -846,6 +951,8 @@ class FillItemTests(unittest.TestCase):
 
     def test_window_without_title_box_is_reported(self):
         self.d.control_windows = {303}
+        self.d.window_els = [{"type": "Text", "name": "Something else"}, {"type": "Button", "name": "Close"},
+                             {"type": "Text", "name": "Other"}]
         r = self.c.fill_item(ITEM["title"])
         self.assertFalse(r["ok"])
         self.assertEqual(r["detail"], "not_a_form")
@@ -965,7 +1072,7 @@ class FillItemTests(unittest.TestCase):
         self.c.load_list(json.dumps({"format": "secretco-upload-queue", "version": 1, "items": [dict(ITEM)]}))
         r = self.c.fill_item(ITEM["title"])
         self.assertTrue(r["ok"], r)
-        self.assertIn("Grok Bot mode is off", r["steps"][0])
+        self.assertIn("AI helper mode is off", r["steps"][0])
 
     def test_items_from_plugin_or_list(self):
         self.assertEqual(self.c.items()["source"], "plugin")
@@ -987,10 +1094,17 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(srv.server_address[0], "127.0.0.1")  # local only
 
         def post(path, body):
-            req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(body).encode(), method="POST")
+            req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(body).encode(), method="POST",
+                                         headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=5) as r:
                 return json.loads(r.read())
 
+        # a web page (Origin header, no JSON type) is refused
+        bad = urllib.request.Request(f"http://127.0.0.1:{port}/plugin/sync", data=b'{"items": []}', method="POST",
+                                     headers={"Origin": "https://evil.example", "Content-Type": "text/plain"})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(bad, timeout=5)
+        self.assertEqual(e.exception.code, 403)
         post("/plugin/sync", {"items": [dict(ITEM)], "selected": None})
         result = {}
 
@@ -1245,6 +1359,40 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(d, os.path.join(self.tmp.name, "SecretCoStudioControl"))
         self.assertTrue(os.path.isdir(d))
         self.assertEqual(self.bundle.data_dir(self.env), self.bundle.SOURCE_ROOT)  # from source: this folder
+
+
+    def test_claude_code_folder(self):
+        folder = os.path.join(self.tmp.name, "SecretCo AI")
+        exe = os.path.join(self.tmp.name, "studioctl.exe")
+        with open(exe, "wb") as f:
+            f.write(b"MZ v1")
+        folder2, notes = self.bundle.setup_claude_code("http://127.0.0.1:8765/", "K1", folder, exe)
+        self.assertEqual(folder2, folder)
+        with open(os.path.join(folder, "studioctl.json")) as f:
+            self.assertEqual(json.load(f), {"url": "http://127.0.0.1:8765", "key": "K1"})
+        with open(os.path.join(folder, "CLAUDE.md"), encoding="utf-8") as f:
+            guide = f.read()
+        self.assertIn("./studioctl.exe", guide)
+        self.assertIn("Never touch Studio Control itself", guide)
+        with open(os.path.join(folder, ".claude", "settings.json")) as f:
+            perms = json.load(f)["permissions"]
+        self.assertIn("Bash(./studioctl.exe *)", perms["allow"])
+        self.assertIn("Edit(~/AppData/Local/SecretCoStudioControl/**)", perms["deny"])
+        self.assertTrue(os.path.isdir(os.path.join(folder, "shots")))
+        self.assertIn("studioctl.exe updated", notes)
+        # running again changes nothing; a new key and a new exe are picked up
+        self.assertEqual(self.bundle.setup_claude_code("http://127.0.0.1:8765", "K1", folder, exe)[1], [])
+        with open(exe, "wb") as f:
+            f.write(b"MZ v2")
+        notes = self.bundle.setup_claude_code("http://127.0.0.1:8765", "K2", folder, exe)[1]
+        self.assertEqual(notes, ["studioctl.exe updated", "address/key saved"])
+        with open(os.path.join(folder, "studioctl.exe"), "rb") as f:
+            self.assertEqual(f.read(), b"MZ v2")
+
+    def test_studioctl_reads_settings_next_to_it(self):
+        # the same file studioctl.py looks for beside itself (studioctl.exe in the Claude Code folder)
+        self.assertTrue(studioctl._LOCAL_CONF.endswith("studioctl.json"))
+        self.assertEqual(os.path.dirname(studioctl._LOCAL_CONF), studioctl.HOME_DIR)
 
 
 if __name__ == "__main__":

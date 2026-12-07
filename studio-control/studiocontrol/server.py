@@ -1,4 +1,4 @@
-"""The control server: a tiny HTTP API that the remote AI (Grok Bot) calls.
+"""The control server: a tiny HTTP API that the AI (Claude Code via studioctl.exe, or Grok Bot) calls.
 
 Every request needs the secret key ("Authorization: Bearer <key>"). Every action is checked by
 Controller before anything happens on screen, and logged. Full Access can only be turned on
@@ -16,7 +16,7 @@ for it, on purpose.
   POST /key       {"key": "tab", "window": ID?}
   POST /select    {"window": ID, "label": "Creator", "option": "Secret Co", "at": [x, y]?}
   POST /batch     {"steps": [{"action": "click", ...}, ...], "shot": {"window": ID, "max_width": 1600}}
-  GET  /items                        every item + status/problems (plugin's Grok Bot mode) or the list
+  GET  /items                        every item + status/problems (plugin's AI helper mode) or the list
   POST /fill-item {"title": "...", "submit": false}   fill one item's Save to Roblox form on the PC
   POST /wait      {"window": ID?, "texts": [..], "change": true, "timeout": 30, "shot": false}
   GET  /live?k=VIEW_KEY              Noah's live view page (view-only key; frames, status, STOP)
@@ -51,6 +51,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import bundle, fillitem
+
+
+_com = threading.local()
+
+
+def _com_init():
+    """UI Automation is COM: every thread that uses it must join the multithreaded apartment."""
+    if getattr(_com, "done", False):
+        return
+    _com.done = True
+    try:
+        import pythoncom  # Windows only (pywin32)
+
+        pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
+    except Exception:  # noqa: BLE001 - not on Windows (tests), or already set up
+        pass
 from . import policy as P
 
 log = logging.getLogger("studiocontrol")
@@ -102,7 +118,7 @@ class Controller:
         self.spent = {"uploads": 0, "robux": 0}
         self._upload = None  # {"at": clock, "fee": int, "fee_known": bool} for the upload in progress
         self.whole = False  # Full Access over the whole computer (not just Studio)
-        self.bridge = None  # bridge.Bridge, set by the app (plugin's Grok Bot mode)
+        self.bridge = None  # bridge.Bridge, set by the app (plugin's AI helper mode)
         self.shot_format = s.get("screenshot_format", "jpeg")
         self.shot_width = int(s.get("screenshot_max_width", 1000))
         self.fill_recipe = s.get("fill_recipe")  # None = fillitem.DEFAULT_RECIPE
@@ -152,7 +168,7 @@ class Controller:
         limit = "until you turn it off" if minutes is None else f"for {int(minutes)} minutes"
         b = self.budget_text()
         scope = "see and click ANYTHING on this computer" if self.whole else "click Submit and pay upload fees in Studio"
-        self.on_event(f"FULL ACCESS ON {limit}{' - budget ' + b if b else ''}. Grok Bot can {scope}.")
+        self.on_event(f"FULL ACCESS ON {limit}{' - budget ' + b if b else ''}. The AI can {scope}.")
         self._full_log({"event": "full_access_on", "minutes": minutes, "budget": self.budget, "whole_computer": self.whole})
 
     def end_full(self, reason="turned off"):
@@ -270,10 +286,11 @@ class Controller:
         self._recent.append(now)
 
     def _bot_windows(self):
-        """The windows Grok Bot may use: Studio's, or every window (+ id 0 = whole screen) in
+        """The windows the AI may use: Studio's, or every window (+ id 0 = whole screen) in
         whole-computer Full Access."""
         if self.mode == "full" and self.whole:
-            wins = [dict(w) for w in self.d.all_windows()]
+            # never Studio Control's own window: the AI must not be able to switch Full Access on/off
+            wins = [dict(w) for w in self.d.all_windows() if not w.get("own")]
             wins.append({"id": 0, "title": "Whole screen", "rect": list(self.d.screen_rect()), "foreground": False})
             return wins
         return self.d.studio_windows()
@@ -301,14 +318,25 @@ class Controller:
         scale, rect = shot
         if (rect[2] - rect[0], rect[3] - rect[1]) != (w["rect"][2] - w["rect"][0], w["rect"][3] - w["rect"][1]):
             raise Refused("The window changed size since your screenshot. Take a new screenshot.")
-        sx = w["rect"][0] + round(float(x) / scale)
-        sy = w["rect"][1] + round(float(y) / scale)
+        try:
+            sx = w["rect"][0] + round(float(x) / scale)
+            sy = w["rect"][1] + round(float(y) / scale)
+        except (TypeError, ValueError, OverflowError):
+            raise Refused("x and y must be numbers from your screenshot.", 400) from None
         if not P.inside((sx, sy), w["rect"]):
             raise Refused("That spot is outside the window.")
         return sx, sy
 
+    def _own_in_front(self):
+        fg = self.d.foreground_id()
+        if fg is None or not hasattr(self.d, "all_windows"):
+            return False
+        return any(w.get("own") and w["id"] == fg for w in self.d.all_windows())
+
     def _check_point(self, sx, sy):
         root = self.d.root_at(sx, sy)
+        if root and root.get("own"):
+            raise Refused("That spot is Studio Control's own window. The AI never clicks it - only Noah does.")
         if self.mode == "full" and self.whole:
             root = root or {"id": None, "title": "", "rect": [0, 0, 0, 0], "studio": False}
         elif not root or not root["studio"]:
@@ -318,7 +346,27 @@ class Controller:
             if z:
                 raise Refused("That spot is in a no-click zone Noah marked (e.g. Submit). Noah clicks that himself.")
         chain = self.d.element_chain(sx, sy) or []
-        bad = self.policy.blocked_click(chain, self.mode)
+        studio = bool(root.get("studio"))
+        if not any((n or "").strip() for n, _ in chain[:5]):
+            # Windows can't tell what's under the mouse (e.g. a panel Studio draws itself). Read the
+            # words around the spot instead, so a nameless Submit/Buy button is still never clicked.
+            seen = self.d.ocr([sx - 160, sy - 22, sx + 160, sy + 22]) if hasattr(self.d, "ocr") else None
+            if seen is None:
+                if self.mode != "full":
+                    raise Refused("I can't tell what's at that spot (Windows doesn't name it and screen reading isn't available), "
+                                  "so in Normal mode I won't click it. Use `text`/`shot` to find a named control, or ask Noah.")
+            else:
+                near = [(t, "Button") for t, r in seen if t and abs(((r[1] + r[3]) // 2) - sy) <= 22]
+                chain = near + chain
+        bad = self.policy.blocked_click(chain, self.mode, studio=studio)
+        if not bad and chain and chain[0][1] == "Button" and len(chain) > 1:
+            # OCR words come first as pseudo-buttons: check each of them too
+            for t, ct in chain:
+                if ct != "Button":
+                    break
+                bad = self.policy.blocked_click([(t, ct)], self.mode, studio=studio)
+                if bad:
+                    break
         if bad:
             if self.mode == "full":
                 raise Refused(f"That's \"{bad[:60]}\" - even in Full Access I never touch prices, sales, buying Robux/Premium or deleting (Noah's hard blocks).")
@@ -334,7 +382,10 @@ class Controller:
             return None
         now = self.clock()
         fee = P.robux_amount(self.d.popup_texts())
-        new_upload = self._upload is None or now - self._upload["at"] > SAME_UPLOAD_SECONDS
+        # A Submit followed by its fee confirmation is ONE upload: at most 2 follow-up clicks within
+        # SAME_UPLOAD_SECONDS of the first one (the window doesn't slide, so it can't be stretched).
+        new_upload = (self._upload is None or now - self._upload["at"] > SAME_UPLOAD_SECONDS
+                      or self._upload.get("merged", 0) >= 2)
         b, s = self.budget, self.spent
         if new_upload:
             if b["max_uploads"] and s["uploads"] >= b["max_uploads"]:
@@ -346,7 +397,7 @@ class Controller:
                 raise Refused(f"This would go over the Robux budget ({s['robux']} + {cost} > {b['max_robux']}). I'm back in Normal mode - tell Noah.")
             s["uploads"] += 1
             s["robux"] += cost
-            self._upload = {"at": now, "fee": cost, "fee_known": fee is not None}
+            self._upload = {"at": now, "fee": cost, "fee_known": fee is not None, "merged": 0}
         else:
             if fee is not None and not self._upload["fee_known"]:
                 # replace the assumed fee with the real one now that it's visible
@@ -356,7 +407,7 @@ class Controller:
                     raise Refused(f"The fee ({fee} Robux) would go over the Robux budget. I'm back in Normal mode - tell Noah.")
                 s["robux"] = new_total
                 self._upload.update({"fee": fee, "fee_known": True})
-            self._upload["at"] = now
+            self._upload["merged"] = self._upload.get("merged", 0) + 1
         self.on_event(f"SPEND click \"{name}\" - {self.budget_text() or str(s['uploads']) + ' uploads'}")
         return name
 
@@ -435,11 +486,14 @@ class Controller:
             self.on_event(f"focus window {wid}")
             return {"ok": True}
 
-    def _click_screen(self, sx, sy, button, double, w):
-        """Every click (Grok Bot's or fill-item's) goes through here: safety checks, budget, log."""
+    def _click_screen(self, sx, sy, button, double, w, spend_as=None):
+        """Every click (the AI's or fill-item's) goes through here: safety checks, budget, log.
+        spend_as: fill-item says "this is the Submit button" so it always counts, even if unnamed."""
+        if self.paused:
+            raise Refused("Noah has paused remote control.", 423)
         chain, root = self._check_point(sx, sy)
         name = chain[0][0] if chain else None
-        spend = self._spend_check(chain)
+        spend = self._spend_check(([(spend_as, "Button")] if spend_as else []) + chain)
         if self.mode == "full":
             self._full_log({"action": "click", "button": button, "double": bool(double), "screen": [sx, sy], "clicked": name, "spend": spend}, w)
         self.d.click(sx, sy, button, bool(double))
@@ -467,6 +521,10 @@ class Controller:
             root = self.d.root_at(sx, sy)
             if not (self.mode == "full" and self.whole) and (not root or not root["studio"]):
                 raise Refused("Something other than Roblox Studio is on top at that spot.")
+            chain = self.d.element_chain(sx, sy) or []
+            if any(ct in ("ComboBox", "Spinner", "Slider", "Edit") for _, ct in chain[:3]):
+                # the mouse wheel changes these (a dropdown, a number box) without opening them
+                raise Refused("That spot is a dropdown / number box: scrolling would change its value. Scroll a list or the window instead.")
             self.d.scroll(sx, sy, clicks)
             self.on_event(f"scroll {clicks} at ({x},{y}) in window {wid}")
             return {"ok": True}
@@ -491,6 +549,8 @@ class Controller:
             self._bring_front(w)
             if not (self.mode == "full" and self.whole) and not self.d.studio_in_front():
                 raise Refused("Roblox Studio isn't the window in front, so I won't type.")
+            if self._own_in_front():
+                raise Refused("Studio Control's own window is in front. The AI never types into it.")
             if self.mode == "full":
                 self._full_log({"action": "type", "text": text[:200]}, w)
             self.d.paste(text)
@@ -507,10 +567,15 @@ class Controller:
             raise Refused(f"Key \"{key}\" isn't allowed. Allowed: {', '.join(sorted(P.ALLOWED_KEYS))}. (Never Enter or Space.)", 400)
         with self._lock:
             self._guard(wait)
+            # check again: Full Access may have ended while this waited for the lock
+            if not self.policy.key_allowed(k, self.mode, self.mode == "full" and self.whole):
+                raise Refused(f"Key \"{key}\" isn't allowed any more (Full Access ended).", 400)
             w = self._target_window(wid)
             self._bring_front(w)
             if not (self.mode == "full" and self.whole) and not self.d.studio_in_front():
                 raise Refused("Roblox Studio isn't the window in front, so I won't press keys.")
+            if self._own_in_front():
+                raise Refused("Studio Control's own window is in front. The AI never presses keys into it.")
             spend = None
             if self.mode == "full" and k.split("+")[-1] in ("enter", "space"):
                 # Enter/Space press the focused/default button - count it like a click on it.
@@ -531,6 +596,8 @@ class Controller:
     def select(self, wid, label, option, at=None, wait=False):
         if not option:
             raise Refused("Say which option to pick.", 400)
+        if label is not None and 0 < len(label.strip()) < 3:
+            raise Refused("Give the dropdown's whole label (at least 3 letters).", 400)
         self.tick()
         with self._lock:
             self._guard(wait)
@@ -550,8 +617,7 @@ class Controller:
     def _select_ocr(self, w, option, at):
         before = {x["id"] for x in self.d.studio_windows()}
         sx, sy = self._screen_point(w, at[0], at[1])
-        chain, _ = self._check_point(sx, sy)
-        self.d.click(sx, sy, "left", False)
+        self._click_screen(sx, sy, "left", False, w)
         self.sleep(0.4)
         popups = [x for x in self.d.studio_windows() if x["id"] not in before]
         area = popups[0]["rect"] if popups else w["rect"]
@@ -567,8 +633,7 @@ class Controller:
             if hit:
                 text, (l, t, r, b) = hit
                 cx, cy = (l + r) // 2, (t + b) // 2
-                self._check_point(cx, cy)
-                self.d.click(cx, cy, "left", False)
+                self._click_screen(cx, cy, "left", False, w)
                 self.on_event(f"selected \"{text}\" (read from the screen)")
                 return {"ok": True, "chosen": text, "method": "ocr"}
             self.d.scroll(scroll_at[0], scroll_at[1], -3)
@@ -629,13 +694,13 @@ class Controller:
                     out["screenshot_error"] = str(e)
             return out
 
-    # Grok Bot helpers: items, fill-item, wait ---------------------------------------------------
+    # AI helpers: items, fill-item, wait ---------------------------------------------------
     def items(self):
-        """Every item as cheap text: from the plugin's Grok Bot mode if it's on, else the list."""
+        """Every item as cheap text: from the plugin's AI helper mode if it's on, else the list."""
         if self.bridge and self.bridge.connected():
             return {"source": "plugin", "selected": self.bridge.selected, "items": self.bridge.items}
         data = self.upload_list()
-        return {"source": "upload list (turn on the plugin's Grok Bot mode for live status)", "items": data["items"]}
+        return {"source": "upload list (turn on the plugin's AI helper mode for live status)", "items": data["items"]}
 
     def fill_item(self, title, submit=False):
         if not title:
@@ -681,7 +746,7 @@ class Controller:
                 break
         out = {"reason": reason, "matched": matched, "waited_s": waited, "windows": self._bot_windows()}
         if shot and reason not in ("paused", "window closed"):
-            target = wid if reason != "new window" else self._bot_windows()[-1]["id"]
+            target = wid if reason != "new window" else new[0]["id"]
             try:
                 img, scale, sw = self.screenshot(int(target) if target is not None else w["id"])
                 out["screenshot"] = {"window": sw["id"], "title": sw["title"], "scale": scale, "format": self.shot_format,
@@ -722,8 +787,10 @@ class Controller:
         t = (title or "").strip().lower()
         if not t:
             raise Refused("Give the item's title.", 400)
-        self.done.add(t)
-        self._save_json("done.json", sorted(self.done))
+        with self._state:
+            self.done.add(t)
+            done = sorted(self.done)
+        self._save_json("done.json", done)
         self.on_event(f"marked done: {title}")
         return {"ok": True, "done": len(self.done)}
 
@@ -747,7 +814,7 @@ async function st(){try{const r=await fetch('/live/status?k='+encodeURIComponent
 const b=document.getElementById('bar');let t;
 if(j.mode=='full'){b.style.background='#c4161c';t='FULL ACCESS'+(j.whole_computer?' (whole computer)':'')+' - '+(j.time_left_s==null?'until turned off':Math.floor(j.time_left_s/60)+':'+String(j.time_left_s%60).padStart(2,'0')+' left')+(j.budget?' - '+j.budget:'')}
 else if(j.paused||j.locked){b.style.background='#8a6d00';t=j.paused?'PAUSED':'LOCKED (payment window)'}
-else{b.style.background='#2b7a3d';t='NORMAL - Grok Bot fills, you Submit'}
+else{b.style.background='#2b7a3d';t='NORMAL - the AI fills, you Submit'}
 document.getElementById('st').textContent=t;document.getElementById('log').textContent=j.events.slice().reverse().join('\\n')}catch(e){}}
 setInterval(st,1000);st();
 document.getElementById('stop').onclick=async()=>{await fetch('/live/stop?k='+encodeURIComponent(k),{method:'POST'});st()};
@@ -773,7 +840,7 @@ def make_handler(controller, token, view_key=None):
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
-            if CLIENT_SHA:  # lets studioctl on Grok Bot's computer update itself
+            if CLIENT_SHA:  # lets studioctl.py on a remote AI's computer update itself
                 self.send_header("X-Studioctl-Sha256", CLIENT_SHA)
             self.send_header("X-Studio-Control-Version", bundle.VERSION)
             for k, v in (headers or {}).items():
@@ -790,8 +857,11 @@ def make_handler(controller, token, view_key=None):
             return False
 
         def _body(self):
-            n = int(self.headers.get("Content-Length") or 0)
-            if n > 256 * 1024:
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                raise Refused("Bad Content-Length.", 400) from None
+            if n < 0 or n > 256 * 1024:
                 raise Refused("Request too big.", 413)
             raw = self.rfile.read(n) if n else b"{}"
             try:
@@ -803,6 +873,7 @@ def make_handler(controller, token, view_key=None):
             return data
 
         def _run(self, fn):
+            _com_init()  # Windows UI Automation needs COM set up on this (request) thread
             try:
                 fn()
             except Refused as e:
@@ -903,7 +974,15 @@ def make_handler(controller, token, view_key=None):
     return Handler
 
 
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False  # Windows: never share the port with an old, dead server
+
+    def get_request(self):
+        sock, addr = super().get_request()
+        sock.settimeout(600)  # a client that stops sending can't hold a thread forever
+        return sock, addr
+
+
 def serve(controller, token, host, port, view_key=None):
-    httpd = ThreadingHTTPServer((host, port), make_handler(controller, token, view_key))
-    httpd.daemon_threads = True
-    return httpd
+    return _Server((host, port), make_handler(controller, token, view_key))

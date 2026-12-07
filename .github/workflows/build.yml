@@ -1,5 +1,5 @@
 # Builds everything on GitHub's machines and publishes ONE file for Noah:
-#   SecretCoStudioControl.exe  (Studio Control + the Studio plugin + studioctl + the Grok Bot prompt)
+#   SecretCoStudioControl.exe  (Studio Control + the Studio plugin + studioctl.exe for Claude Code + the Grok Bot prompt)
 # Every push to main makes a new release; download it from the repo's Releases page.
 name: Build
 
@@ -63,6 +63,12 @@ jobs:
         run: |
           printf 'VERSION = "1.%s"\nREPO = "%s"\n' "${{ github.run_number }}" "${{ github.repository }}" > studiocontrol/version.py
           cat studiocontrol/version.py
+      - name: Build studioctl.exe (the command Claude Code runs on this PC)
+        run: |
+          pyinstaller --noconfirm --onefile --console --name studioctl client/studioctl.py
+          $out = & dist\studioctl.exe --help
+          if ($LASTEXITCODE -ne 0) { throw "studioctl.exe --help failed" }
+          $out | Select-Object -First 3
       - name: Build the exe
         run: |
           $extra = @()
@@ -71,6 +77,8 @@ jobs:
           pyinstaller --noconfirm --onefile --windowed --name SecretCoStudioControl `
             --add-data "client/studioctl.py;client" `
             --add-data "GROK_BOT_PROMPT.md;." `
+            --add-data "CLAUDE_CODE.md;." `
+            --add-data "dist/studioctl.exe;tools" `
             --add-data "../build/SecretCoUGCSetup.rbxmx;plugin" `
             --collect-submodules pywinauto --collect-submodules comtypes `
             --hidden-import win32timezone `
@@ -93,7 +101,8 @@ jobs:
           make_latest: true
           body: |
             Download **SecretCoStudioControl.exe** and run it. That's the only file you need.
-            It installs/updates the Studio plugin by itself, and Grok Bot's studioctl updates itself.
+            It installs/updates the Studio plugin by itself. Click "Set up / update Claude Code folder"
+            once, then open that folder in Claude Code (it keeps studioctl.exe and CLAUDE.md up to date).
             (SecretCoUGCSetup.rbxmx is the plugin on its own, only if you want it separately.)
           files: |
             studio-control/dist/SecretCoStudioControl.exe

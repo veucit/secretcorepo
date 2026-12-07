@@ -55,10 +55,22 @@ import time
 import urllib.error
 import urllib.request
 
-CONF = os.path.expanduser("~/.studioctl.json")
+FROZEN = bool(getattr(sys, "frozen", False))  # studioctl.exe (made by Studio Control for Claude Code)
+HOME_DIR = os.path.dirname(os.path.abspath(sys.executable if FROZEN else __file__))
+# Settings: next to studioctl.exe when Studio Control set it up (Claude Code folder), else ~/.studioctl.json
+_LOCAL_CONF = os.path.join(HOME_DIR, "studioctl.json")
+CONF = os.environ.get("STUDIOCTL_CONF") or (_LOCAL_CONF if os.path.exists(_LOCAL_CONF) else os.path.expanduser("~/.studioctl.json"))
 SHOTS = os.environ.get("STUDIOCTL_SHOTS") or (
-    "/workspace/studio-shots" if os.path.isdir("/workspace") else os.path.expanduser("~/studio-shots")
+    os.path.join(HOME_DIR, "shots") if os.path.exists(_LOCAL_CONF)
+    else "/workspace/studio-shots" if os.path.isdir("/workspace") else os.path.expanduser("~/studio-shots")
 )
+
+# Windows consoles default to an old code page: never crash printing a ✓ or an emoji in a title.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def load_conf():
@@ -69,7 +81,7 @@ def load_conf():
     url = os.environ.get("STUDIO_CONTROL_URL") or conf.get("url")
     key = os.environ.get("STUDIO_CONTROL_KEY") or conf.get("key")
     if not url or not key:
-        sys.exit("Not set up. Run: studioctl setup http://<tailscale-ip>:8765 <key>")
+        sys.exit("Not set up. Run: studioctl setup http://<address>:8765 <key>  (on Noah's PC: http://127.0.0.1:8765)")
     return conf, url.rstrip("/"), key
 
 
@@ -86,7 +98,12 @@ class Refused(Exception):
     pass
 
 
-AUTO_UPDATE = os.environ.get("STUDIOCTL_NO_UPDATE") != "1"
+class Failed(Exception):
+    """Not a safety refusal: a bad request or a problem on Noah's PC (exit code 1)."""
+
+
+# studioctl.exe is kept up to date by Studio Control itself, so only the .py updates itself.
+AUTO_UPDATE = os.environ.get("STUDIOCTL_NO_UPDATE") != "1" and not FROZEN
 _update_checked = False
 
 
@@ -97,7 +114,8 @@ def _self_update(url, key, want_sha):
         return
     _update_checked = True
     import hashlib
-    me = os.path.abspath(__file__)
+    me = os.path.realpath(__file__)  # a symlink: update the real file
+    tmp = me + ".new"
     try:
         with open(me, "rb") as f:
             if hashlib.sha256(f.read()).hexdigest() == want_sha:
@@ -108,13 +126,22 @@ def _self_update(url, key, want_sha):
             new = r.read()
         if hashlib.sha256(new).hexdigest() != want_sha:
             return
-        tmp = me + ".new"
         with open(tmp, "wb") as f:
             f.write(new)
+        try:
+            os.chmod(tmp, os.stat(me).st_mode)  # keep it runnable (./studioctl)
+        except OSError:
+            pass
         os.replace(tmp, me)
         print("(studioctl updated itself to match Studio Control on Noah's PC - new commands may be in --help)", file=sys.stderr)
-    except (OSError, urllib.error.URLError):
+    except (OSError, urllib.error.URLError, TimeoutError):
         pass
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def call(url, key, method, path, body=None, timeout=30):
@@ -130,14 +157,24 @@ def call(url, key, method, path, body=None, timeout=30):
         return out
     except urllib.error.HTTPError as e:
         raw = e.read()
+        refused = False
         try:
-            msg = json.loads(raw)
-            msg = msg.get("refused") or msg.get("error") or raw.decode(errors="replace")
+            body = json.loads(raw)
+            refused = isinstance(body, dict) and bool(body.get("refused"))
+            msg = (body.get("refused") or body.get("error")) if isinstance(body, dict) else None
+            msg = msg or raw.decode(errors="replace")
         except ValueError:
             msg = raw.decode(errors="replace")
         if e.code in (401,):
             raise SystemExit("Wrong key. Ask Noah for the current key, then run studioctl setup again.")
-        raise Refused(f"REFUSED ({e.code}): {msg}")
+        if refused or e.code in (403, 404, 409, 423, 429):  # the safety rules / state said no
+            raise Refused(f"REFUSED ({e.code}): {msg}")
+        raise Failed(f"FAILED ({e.code}): {msg}")
+    except (TimeoutError, OSError) as e:
+        if isinstance(e, urllib.error.URLError) and not isinstance(getattr(e, "reason", None), TimeoutError):
+            raise SystemExit(f"Can't reach Noah's PC ({e.reason}). Is Studio Control running there"
+                             + (", and is Tailscale connected on both sides?" if "127.0.0.1" not in url else "?")) from None
+        raise SystemExit(f"No answer within {timeout} s. It may still be working on Noah's PC: run `status`, then `text` or `shot` to see where it got to.") from None
     except urllib.error.URLError as e:
         raise SystemExit(f"Can't reach Noah's PC ({e.reason}). Is Studio Control running there, and is Tailscale connected on both sides?")
 
@@ -146,7 +183,7 @@ def get_json(url, key, path):
     return json.loads(call(url, key, "GET", path)[2])
 
 
-LONG_TIMEOUT = 240  # fill-item / wait can take a minute or more on the PC
+LONG_TIMEOUT = 600  # fill-item / wait / batch can take minutes on a busy PC
 
 
 def post(url, key, path, body, timeout=30):
@@ -320,7 +357,11 @@ def main(argv=None):
                     val = f" = {e['value']!r}" if e.get("value") else ""
                     print(f"{e['type'] or '?':<12} {pos:<12} {e.get('name', '')!r}{val}")
         elif a.cmd == "batch":
-            raw = sys.stdin.read() if a.file == "-" else open(a.file, "r", encoding="utf-8").read()
+            if a.file == "-":
+                raw = sys.stdin.read()
+            else:
+                with open(a.file, "r", encoding="utf-8") as f:
+                    raw = f.read()
             data = json.loads(raw)
             steps = data if isinstance(data, list) else data.get("steps")
             shot = {} if isinstance(data, list) else dict(data.get("shot") or {})
@@ -386,6 +427,9 @@ def main(argv=None):
     except Refused as e:
         print(str(e))
         return 2
+    except Failed as e:
+        print(str(e))
+        return 1
     return 0
 
 

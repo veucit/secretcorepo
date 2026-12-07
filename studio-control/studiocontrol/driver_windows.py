@@ -1,6 +1,7 @@
 """Real screen work on Windows. Only ever looks at / acts on Roblox Studio's own windows."""
 
 import ctypes
+import os
 import io
 import time
 
@@ -13,6 +14,11 @@ except Exception:  # noqa: BLE001
         pass
 
 import asyncio
+import sys
+
+# UI Automation is COM. Put this program in the multithreaded apartment BEFORE pywinauto/comtypes
+# load, so the HTTP request threads (and Windows OCR) can use the same UI Automation object.
+sys.coinit_flags = 0  # COINIT_MULTITHREADED
 
 import psutil
 import pyautogui
@@ -25,7 +31,9 @@ from PIL import Image, ImageGrab
 from pywinauto import Desktop
 from pywinauto.controls.hwndwrapper import HwndWrapper
 
-pyautogui.FAILSAFE = True  # slam the mouse into a screen corner = emergency stop
+# Off: with it on, a mouse resting in a screen corner makes EVERY action fail. Emergency stop is the
+# STOP button / Ctrl+Alt+X (and the live view's STOP).
+pyautogui.FAILSAFE = False
 pyautogui.PAUSE = 0.05
 
 GA_ROOT = 2
@@ -101,7 +109,7 @@ class WindowsDriver:
             if not title or r - l < 40 or b - t < 30:
                 return True
             out.append({"id": int(hwnd), "title": title, "rect": [l, t, r, b], "foreground": hwnd == fg,
-                        "studio": self._pid(hwnd) in pids})
+                        "studio": self._pid(hwnd) in pids, "own": self._pid(hwnd) == os.getpid()})
             return True
 
         win32gui.EnumWindows(visit, None)
@@ -116,7 +124,8 @@ class WindowsDriver:
         try:
             h = win32gui.WindowFromPoint((int(x), int(y)))
             root = win32gui.GetAncestor(h, GA_ROOT) or h
-            return {"id": int(root), "title": win32gui.GetWindowText(root), "rect": list(win32gui.GetWindowRect(root)), "studio": self._is_studio(root)}
+            return {"id": int(root), "title": win32gui.GetWindowText(root), "rect": list(win32gui.GetWindowRect(root)), "studio": self._is_studio(root),
+                    "own": self._pid(root) == os.getpid()}
         except Exception:  # noqa: BLE001
             return None
 
@@ -174,7 +183,7 @@ class WindowsDriver:
             try:
                 win = self.desk.window(handle=w["id"])
                 for el in win.descendants()[:300]:
-                    t = el.window_text()
+                    t = el.element_info.name
                     if t:
                         texts.append(t)
             except Exception:  # noqa: BLE001
@@ -296,15 +305,18 @@ class WindowsDriver:
             combo = self._find_combo(win, label)
             if combo is None:
                 return None
+            main = self._main_window()
+            before = {w["id"] for w in self.studio_windows()}
             try:
                 combo.expand()
             except Exception:  # noqa: BLE001
                 combo.click_input()
-            time.sleep(0.3)
+            time.sleep(0.4)
             want = option.strip().lower()
             items = []
-            # Qt often puts the open list in its own small pop-up window of Studio
-            popups = [self.desk.window(handle=w["id"]) for w in self.studio_windows() if w["id"] != window_id]
+            # Qt puts the open list in its own small pop-up window: only NEW windows, never the main one
+            popups = [self.desk.window(handle=w["id"]) for w in self.studio_windows()
+                      if w["id"] != window_id and w["id"] not in before and not (main and w["id"] == main["id"])]
             for scope in [combo, *popups]:
                 try:
                     items = [i for i in scope.descendants(control_type="ListItem") if (i.element_info.name or "").strip()]
@@ -312,27 +324,42 @@ class WindowsDriver:
                     items = []
                 if items:
                     break
-            hit = next((i for i in items if i.element_info.name.strip().lower() == want), None) or \
-                next((i for i in items if i.element_info.name.strip().lower().startswith(want)), None)
+            names = [(i, i.element_info.name.strip().lower()) for i in items]
+            hit = next((i for i, n in names if n == want), None) or \
+                next((i for i, n in names if n.startswith(want)), None) or \
+                next((i for i, n in names if want in n), None)
             if hit is None:
                 try:
                     combo.collapse()
                 except Exception:  # noqa: BLE001
                     pyautogui.press("esc")
                 return None
+            chosen = hit.element_info.name
             try:
                 hit.iface_scroll_item.ScrollIntoView()
             except Exception:  # noqa: BLE001
                 pass
             try:
-                hit.select()
+                hit.click_input()  # Qt only commits a choice on a click (selecting the row isn't enough)
             except Exception:  # noqa: BLE001
-                hit.click_input()
-            try:
-                combo.collapse()
-            except Exception:  # noqa: BLE001
-                pass
-            return {"chosen": hit.element_info.name}
+                try:
+                    hit.select()
+                    pyautogui.press("enter")
+                except Exception:  # noqa: BLE001
+                    return None
+            time.sleep(0.3)
+            # read it back: the combo shows its current choice as its value or name
+            shown = ""
+            for get in (lambda: combo.iface_value.CurrentValue, lambda: combo.element_info.name, lambda: combo.window_text()):
+                try:
+                    shown = (get() or "").strip()
+                except Exception:  # noqa: BLE001
+                    shown = ""
+                if shown:
+                    break
+            if shown and chosen.strip().lower() not in shown.lower() and want not in shown.lower():
+                return None
+            return {"chosen": chosen}
         except Exception:  # noqa: BLE001
             return None
 
@@ -341,7 +368,8 @@ class WindowsDriver:
         wins = self.studio_windows()
         if not wins:
             return None
-        return max(wins, key=lambda w: (w["rect"][2] - w["rect"][0]) * (w["rect"][3] - w["rect"][1]))
+        named = [w for w in wins if (w["title"] or "").strip().lower().endswith("roblox studio")]
+        return max(named or wins, key=lambda w: (w["rect"][2] - w["rect"][0]) * (w["rect"][3] - w["rect"][1]))
 
     _PANE_TYPES = ("Pane", "Window", "Group", "Custom", "Tab", "TabItem", "Document")
 
@@ -355,20 +383,23 @@ class WindowsDriver:
 
     def _explorer_trees(self, win):
         """Only the Explorer pane's tree(s). Properties rows are TreeItems too (its Name row shows the
-        item's name), so a tree inside a pane called Properties is never used."""
+        item's name), so a tree inside a pane called Properties is never used. The name filter runs
+        inside Windows (one call), not element by element - Studio has thousands of elements."""
         trees = []
         try:
-            for pane in win.descendants():
-                info = pane.element_info
-                if (info.name or "").strip().lower() == "explorer" and info.control_type in self._PANE_TYPES:
-                    trees += [t for t in pane.descendants(control_type="Tree")]
+            for pane in win.descendants(title="Explorer"):
+                if pane.element_info.control_type in self._PANE_TYPES:
+                    trees += list(pane.descendants(control_type="Tree"))
         except Exception:  # noqa: BLE001
             trees = []
         if not trees:  # couldn't find the pane by name: every tree that isn't inside Properties
-            for t in win.descendants(control_type="Tree"):
-                names = [(t.element_info.name or "").strip().lower()] + self._ancestor_names(t.element_info)
-                if not any(n.startswith("properties") for n in names):
-                    trees.append(t)
+            try:
+                for t in win.descendants(control_type="Tree"):
+                    names = [(t.element_info.name or "").strip().lower()] + self._ancestor_names(t.element_info, 8)
+                    if not any(n.startswith("properties") for n in names):
+                        trees.append(t)
+            except Exception:  # noqa: BLE001
+                return []
         out, seen = [], set()
         for t in trees:
             k = t.element_info.runtime_id
@@ -377,6 +408,21 @@ class WindowsDriver:
                 seen.add(k)
                 out.append(t)
         return out
+
+    @staticmethod
+    def _visible_in(item, tree_rect):
+        """A row Windows lists can be scrolled out of view: only rows inside the tree's box count."""
+        r = item.rectangle()
+        if r.width() <= 0 or r.height() <= 0:
+            return None
+        if r.top < tree_rect.top or r.bottom > tree_rect.bottom or r.left >= tree_rect.right:
+            return None
+        try:
+            if item.element_info.element.CurrentIsOffscreen:
+                return None
+        except Exception:  # noqa: BLE001
+            pass
+        return [r.left, r.top, r.right, r.bottom]
 
     def menu_items(self):
         """Names in any open context menu (to say what the menu offered)."""
@@ -401,17 +447,29 @@ class WindowsDriver:
         try:
             win = self.desk.window(handle=main["id"])
             for tree in self._explorer_trees(win):
-                for item in tree.descendants(control_type="TreeItem"):
-                    try:
-                        if item.is_selected():
-                            r = item.rectangle()
-                            if r.width() > 0 and r.height() > 0:
-                                return [r.left, r.top, r.right, r.bottom]
-                    except Exception:  # noqa: BLE001
-                        continue
+                tr = tree.rectangle()
+                items = []
+                try:  # the tree's own selection list (one call)
+                    from pywinauto.controls.uiawrapper import UIAWrapper
+                    from pywinauto.uia_element_info import UIAElementInfo
+                    sel = tree.iface_selection.GetCurrentSelection()
+                    items = [UIAWrapper(UIAElementInfo(sel.GetElement(i))) for i in range(sel.Length)]
+                except Exception:  # noqa: BLE001
+                    items = [i for i in tree.descendants(control_type="TreeItem") if self._safe_selected(i)]
+                for item in items:
+                    rect = self._visible_in(item, tr)
+                    if rect:
+                        return rect
         except Exception:  # noqa: BLE001
             return None
         return None
+
+    @staticmethod
+    def _safe_selected(item):
+        try:
+            return item.is_selected()
+        except Exception:  # noqa: BLE001
+            return False
 
     def explorer_rows(self, name):
         """Every visible Explorer row called `name`: [{"rect", "ancestors": [parent names, nearest last]}]."""
@@ -423,18 +481,24 @@ class WindowsDriver:
         try:
             win = self.desk.window(handle=main["id"])
             for tree in self._explorer_trees(win):
-                for item in tree.descendants(control_type="TreeItem"):
+                tr = tree.rectangle()
+                try:
+                    found = list(tree.descendants(control_type="TreeItem", title=name))  # exact name, inside Windows
+                except Exception:  # noqa: BLE001
+                    found = []
+                if not found:  # different capitals / spaces: compare ourselves
+                    found = [i for i in tree.descendants(control_type="TreeItem")
+                             if (i.element_info.name or "").strip().lower() == want]
+                for item in found:
                     try:
-                        if (item.element_info.name or "").strip().lower() != want:
-                            continue
-                        r = item.rectangle()
-                        if r.width() <= 0 or r.height() <= 0:
+                        rect = self._visible_in(item, tr)
+                        if not rect:
                             continue
                         anc, cur = [], item.element_info.parent
                         while cur is not None and cur.control_type == "TreeItem" and len(anc) < 30:
                             anc.insert(0, cur.name or "")
                             cur = cur.parent
-                        out.append({"rect": [r.left, r.top, r.right, r.bottom], "ancestors": anc})
+                        out.append({"rect": rect, "ancestors": anc})
                     except Exception:  # noqa: BLE001
                         continue
         except Exception:  # noqa: BLE001
@@ -460,7 +524,13 @@ class WindowsDriver:
 
     def _labelled(self, win, ctype, labels):
         want = [lb.strip().lower() for lb in labels]
-        ctrls = win.descendants(control_type=ctype)
+        types = ["Edit", "Document"] if ctype == "Edit" else [ctype]
+        ctrls = []
+        for t in types:
+            try:
+                ctrls += list(win.descendants(control_type=t))
+            except Exception:  # noqa: BLE001
+                pass
         for c in ctrls:  # named after the label
             n = (c.element_info.name or "").strip().lower()
             if any(n == w or n.startswith(w) for w in want):
@@ -474,9 +544,12 @@ class WindowsDriver:
             lr = t.rectangle()
             for c in ctrls:
                 cr = c.rectangle()
-                if cr.top + 5 < lr.top:
+                # the box sits right of its label or just under it - not somewhere further down the form
+                if cr.top + 5 < lr.top or cr.top > lr.bottom + 60 or cr.right < lr.left:
                     continue
                 d = abs(cr.left - lr.left) + abs(cr.top - lr.top)
+                if d > 600:
+                    continue
                 if best_d is None or d < best_d:
                     best, best_d = c, d
         return best
@@ -505,16 +578,38 @@ class WindowsDriver:
         except Exception:  # noqa: BLE001
             return None
 
+    def set_text(self, window_id, labels, text):
+        """Put text straight into a box through Windows (no clipboard, no keys). True if it stuck."""
+        try:
+            c = self._labelled(self.desk.window(handle=window_id), "Edit", labels)
+            if c is None:
+                return False
+            c.iface_value.SetValue(text)
+            time.sleep(0.15)
+            got = c.iface_value.CurrentValue or ""
+            return " ".join(got.split()) == " ".join(text.split())
+        except Exception:  # noqa: BLE001
+            return False
+
     def ocr(self, rect):
         if not HAVE_OCR:
             return None
-        img = ImageGrab.grab(bbox=tuple(rect), all_screens=True).convert("RGBA")
-        return asyncio.run(self._ocr(img, rect))
+        try:
+            img = ImageGrab.grab(bbox=tuple(rect), all_screens=True).convert("RGBA")
+            scale = 1.0
+            limit = 2600  # Windows OCR's biggest image side
+            if max(img.width, img.height) > limit:
+                scale = limit / max(img.width, img.height)
+                img = img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))))
+            out = asyncio.run(self._ocr(img, rect, scale))
+            return out
+        except Exception:  # noqa: BLE001
+            return None
 
-    async def _ocr(self, img, rect):
+    async def _ocr(self, img, rect, scale=1.0):
         writer = DataWriter()
-        writer.write_bytes(img.tobytes())
-        bmp = SoftwareBitmap.create_copy_from_buffer(writer.detach_buffer(), BitmapPixelFormat.RGBA8, img.width, img.height)
+        writer.write_bytes(img.tobytes("raw", "BGRA"))  # Windows OCR wants BGRA8 (or Gray8)
+        bmp = SoftwareBitmap.create_copy_from_buffer(writer.detach_buffer(), BitmapPixelFormat.BGRA8, img.width, img.height)
         engine = OcrEngine.try_create_from_user_profile_languages()
         if engine is None:
             return None
@@ -528,7 +623,7 @@ class WindowsDriver:
             t = min(w.bounding_rect.y for w in ws)
             r = max(w.bounding_rect.x + w.bounding_rect.width for w in ws)
             b = max(w.bounding_rect.y + w.bounding_rect.height for w in ws)
-            out.append((line.text, (int(rect[0] + l), int(rect[1] + t), int(rect[0] + r), int(rect[1] + b))))
+            out.append((line.text, (int(rect[0] + l / scale), int(rect[1] + t / scale), int(rect[0] + r / scale), int(rect[1] + b / scale))))
         return out
 
     # input -----------------------------------------------------------------------------------
@@ -544,11 +639,16 @@ class WindowsDriver:
             saved = pyperclip.paste()
         except Exception:  # noqa: BLE001
             saved = None
-        pyperclip.copy(text)
+        for _ in range(5):  # the clipboard can be busy (another app has it open)
+            try:
+                pyperclip.copy(text)
+                break
+            except Exception:  # noqa: BLE001
+                time.sleep(0.1)
         time.sleep(0.05)
         pyautogui.hotkey("ctrl", "v")
-        time.sleep(0.15)
-        if saved is not None:
+        time.sleep(0.5)  # Studio reads the clipboard when it gets to the Ctrl+V - give it time
+        if saved:
             try:
                 pyperclip.copy(saved)
             except Exception:  # noqa: BLE001

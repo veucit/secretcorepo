@@ -1496,11 +1496,11 @@ end
 check(#q.items == notUploaded and q.items[1].category == "Hair" and q.items[1].creator == "Secret Co", "helper list = every item not uploaded yet")
 check(#httpRequests == 1, "no web requests from Easy mode (only the earlier opt-in market fetch)")
 
--- Grok Bot mode (off by default): the plugin shares items with Studio Control on this PC only.
-check(easyLabel("Grok Bot mode") ~= nil or inEasy(function(d)
-	return Methods.IsA(d, "TextButton") and string.find(d.Text or "", "Grok Bot mode", 1, true) ~= nil
-end) ~= nil, "Grok Bot mode checkbox shown in step 7")
-check(settingsStore["SecretCoUGCSetup_v1_botMode"] ~= true, "Grok Bot mode is off by default")
+-- AI helper mode (off by default): the plugin shares items with Studio Control on this PC only.
+check(easyLabel("AI helper mode") ~= nil or inEasy(function(d)
+	return Methods.IsA(d, "TextButton") and string.find(d.Text or "", "AI helper mode", 1, true) ~= nil
+end) ~= nil, "AI helper mode checkbox shown in step 7")
+check(settingsStore["SecretCoUGCSetup_v1_botMode"] ~= true, "AI helper mode is off by default")
 local BotBridge = requireModule(rootScript.Studio.BotBridge)
 local botTarget
 for _, e in Store.listItems() do
@@ -1542,8 +1542,8 @@ local bot = BotBridge.new({
 })
 botTarget.accessory.Handle.Anchored = true
 selection = {}
-check(bot:tick() == true and botStatus == true, "Grok Bot mode connects to Studio Control")
-check(string.sub(botCalls[1].Url, 1, 22) == "http://localhost:8766/", "Grok Bot mode only talks to this PC")
+check(bot:tick() == true and botStatus == true, "AI helper mode connects to Studio Control")
+check(string.sub(botCalls[1].Url, 1, 22) == "http://127.0.0.1:8766/", "AI helper mode only talks to this PC (127.0.0.1)")
 local sent = serde.decode("json", botCalls[1].Body)
 local sentItem
 for _, it in sent.items do
@@ -1551,7 +1551,7 @@ for _, it in sent.items do
 		sentItem = it
 	end
 end
-check(sentItem ~= nil and sentItem.category == "Hair" and sentItem.creator == "Secret Co", "Grok Bot mode shares title / Hair / Secret Co")
+check(sentItem ~= nil and sentItem.category == "Hair" and sentItem.creator == "Secret Co", "AI helper mode shares title / Hair / Secret Co")
 local res1 = serde.decode("json", botCalls[2].Body)
 check(string.find(botCalls[2].Url, "/plugin/result", 1, true) ~= nil and res1.id == 1, "prep result posted back")
 check(botTarget.accessory.Handle.Anchored == false, "prep turns Anchored off")
@@ -1573,8 +1573,33 @@ local deadHttp = {
 }
 bot.http = deadHttp
 check(bot:tick() == false and botStatus == false, "no Studio Control = not connected, no error")
-check(#botCalls == before and #httpRequests == 1, "Grok Bot mode off = no web requests from the plugin")
+check(#botCalls == before and #httpRequests == 1, "AI helper mode off = no web requests from the plugin")
 Store.setMeta(botTarget.wrapper, "Uploaded", nil)
+
+-- ids are unique and stable; a stale loop generation is ignored; Handle is never deleted by cleanup
+local snap = bot:snapshot()
+local seenIds = {}
+local idsOk = true
+for _, it in snap.items do
+	if type(it.id) ~= "string" or seenIds[it.id] then
+		idsOk = false
+	end
+	seenIds[it.id] = true
+end
+check(idsOk and #snap.items > 0, "every item has its own id")
+check(bot:snapshot().items[1].id == snap.items[1].id, "ids stay the same between syncs")
+bot.http = fakeHttp
+local oldGen = bot.gen
+bot.gen += 1
+check(bot:tick(oldGen) == false, "a sync from a stopped loop is ignored")
+local SchemaClean = requireModule(rootScript.Studio.SchemaClean)
+local fakeAcc = InstanceLib.new("Accessory")
+fakeAcc.Name = "Broken"
+local wrongHandle = InstanceLib.new("Part")
+wrongHandle.Name = "handle"
+wrongHandle.Parent = fakeAcc
+local cleanRes = SchemaClean.clean(fakeAcc, "HairAttachment")
+check(wrongHandle.Parent == fakeAcc and #cleanRes.kept >= 0, "cleanup never deletes the item's own part")
 
 -- FBX + selected hair
 pickResults.mesh = fakeFile("bob.fbx", "fbx-bytes")

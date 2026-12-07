@@ -1,11 +1,11 @@
-"""Secret Co Studio Control - lets an AI (Grok Bot) see and click Roblox Studio on this PC,
+"""Secret Co Studio Control - lets an AI (Claude Code on this PC, or Grok Bot) see and click Roblox Studio,
 safely. Run SecretCoStudioControl.exe (or run.bat from the source folder). See README.md.
 
   Ctrl+Alt+X  KILL SWITCH - closes Studio Control instantly (Full Access ends with it)
   Ctrl+Alt+P  pause / resume (also clears a payment lock)
   Ctrl+Alt+B  hover over a button and press this to make it a no-click zone (e.g. Submit)
 
-Full Access can only be turned on here, in this window - never from Grok Bot.
+Full Access can only be turned on here, in this window - never by the AI (it can't click this window).
 """
 
 import logging
@@ -49,13 +49,8 @@ class App:
 
         self.pyperclip = pyperclip
         self.s = netconfig.load(SETTINGS)
-        host, err = netconfig.resolve_host(self.s)
-        if err:
-            r = tk.Tk()
-            r.withdraw()
-            messagebox.showerror("Studio Control", err)
-            sys.exit(1)
-        self.host = host
+        self.hosts, self.net_note = netconfig.listen_hosts(self.s)
+        self.host = self.hosts[-1]  # the Tailscale address when there is one (for an AI elsewhere)
         self.events = thread_queue.Queue()
         self.driver = WindowsDriver()
         self.ctl = Controller(self.driver, self.s, state_dir=HERE, on_event=self._event)
@@ -66,8 +61,8 @@ class App:
             bsrv = bridge_mod.serve(self.bridge, int(self.s["bridge_port"]))
             threading.Thread(target=bsrv.serve_forever, daemon=True).start()
         except OSError as e:
-            self._event(f"Plugin bridge couldn't start on port {self.s['bridge_port']} ({e}). Grok Bot mode in the plugin won't connect.")
-        self.httpd = None
+            self._event(f"Plugin bridge couldn't start on port {self.s['bridge_port']} ({e}). The plugin's AI helper mode won't connect.")
+        self.httpds = []
         self._start_server()
 
         hk = self.s["hotkeys"]
@@ -81,16 +76,30 @@ class App:
         self.root.attributes("-topmost", True)
         self.root.protocol("WM_DELETE_WINDOW", kill_now)
         self._build()
-        self._event(f"Studio Control is ON at http://{host}:{self.s['port']} (Tailscale only). NORMAL mode.")
+        where = " and ".join(f"http://{h}:{self.s['port']}" for h in self.hosts)
+        self._event(f"Studio Control is ON at {where}. NORMAL mode.")
+        if self.net_note:
+            self._event(self.net_note)
         self._event(f"STOP: {hk['kill']}   Pause/resume: {hk['pause']}   No-click zone at mouse: {hk['zone']}")
         self.install_plugin(quiet=True)
+        self.setup_claude(quiet=True, only_if_there=True)  # keep studioctl.exe / CLAUDE.md current
         self.root.after(300, self._loop)
 
     def _start_server(self):
-        if self.httpd:
-            self.httpd.shutdown()
-        self.httpd = serve(self.ctl, self.s["key"], self.host, int(self.s["port"]), self.s["view_key"])
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        for h in self.httpds:
+            h.shutdown()
+            h.server_close()  # free the port, or Windows may keep the old socket listening
+        self.httpds = []
+        for host in self.hosts:
+            try:
+                httpd = serve(self.ctl, self.s["key"], host, int(self.s["port"]), self.s["view_key"])
+            except OSError as e:
+                if host == "127.0.0.1":
+                    raise OSError(f"Port {self.s['port']} on this PC is in use (is Studio Control already open?). {e}") from e
+                self._event(f"Couldn't listen on {host}:{self.s['port']} ({e}). Only this PC can connect.")
+                continue
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            self.httpds.append(httpd)
 
     def _event(self, text):
         print(text, flush=True)
@@ -118,7 +127,17 @@ class App:
         tk.Button(row2, text="Load upload list (copied from the plugin)", command=self.load_list).pack(side="left", expand=True, fill="x")
         tk.Button(row2, text="Clear no-click zones", command=self.clear_zones).pack(side="left", padx=(6, 0))
 
-        conn = tk.LabelFrame(r, text="Give Grok Bot these (keep the key secret)")
+        cc = tk.LabelFrame(r, text="Claude Code on this PC")
+        cc.pack(fill="x", padx=10, pady=6)
+        ccrow = tk.Frame(cc)
+        ccrow.pack(fill="x", padx=6, pady=4)
+        tk.Button(ccrow, text="Set up / update Claude Code folder", command=self.setup_claude).pack(side="left")
+        tk.Button(ccrow, text="Open it", command=self.open_claude_folder).pack(side="left", padx=6)
+        tk.Label(cc, text=f"Makes {bundle.claude_folder()} with studioctl.exe, the key and the instructions (CLAUDE.md). "
+                          "Open that folder in Claude Code and say \"start\".",
+                 fg="#555", wraplength=520, justify="left").pack(anchor="w", padx=6, pady=(0, 4))
+
+        conn = tk.LabelFrame(r, text="Or an AI on another computer (Grok Bot) - keep the key secret")
         conn.pack(fill="x", padx=10, pady=6)
         self.addr_var = tk.StringVar()
         self.key_var = tk.StringVar()
@@ -131,7 +150,7 @@ class App:
             tk.Button(line, text="Copy", command=lambda v=var: self.pyperclip.copy(v.get())).pack(side="left", padx=4)
         keyrow = tk.Frame(conn)
         keyrow.pack(fill="x", padx=6, pady=4)
-        tk.Button(keyrow, text="Copy Grok Bot prompt (address + key filled in)", command=self.copy_prompt).pack(side="left")
+        tk.Button(keyrow, text="Copy Grok Bot prompt (address + key)", command=self.copy_prompt).pack(side="left")
         tk.Button(keyrow, text="Make a new key", command=self.new_key).pack(side="right")
 
         app = tk.LabelFrame(r, text="This program and the Studio plugin")
@@ -150,11 +169,11 @@ class App:
         tk.Entry(line, textvariable=self.live_var, state="readonly").pack(side="left", expand=True, fill="x")
         tk.Button(line, text="Copy", command=lambda: self.pyperclip.copy(self.live_var.get())).pack(side="left", padx=4)
         tk.Button(line, text="Open", command=lambda: __import__("webbrowser").open(self.live_var.get())).pack(side="left")
-        tk.Label(live, text="Shows your whole screen live, the mode and what Grok Bot did, with a STOP button. Don't give this link to Grok Bot.",
+        tk.Label(live, text="Shows your whole screen live, the mode and what the AI did, with a STOP button. Don't give this link to the AI.",
                  fg="#555", wraplength=520, justify="left").pack(anchor="w", padx=6, pady=(0, 4))
         self._show_connection()
 
-        tk.Label(r, text="What Grok Bot does (newest at the bottom):", anchor="w").pack(fill="x", padx=10)
+        tk.Label(r, text="What the AI does (newest at the bottom):", anchor="w").pack(fill="x", padx=10)
         self.logbox = tk.Listbox(r, font=("Consolas", 9), bg=DARK, fg="#e0e0e0")
         self.logbox.pack(fill="both", expand=True, padx=10, pady=(0, 10))
 
@@ -165,6 +184,13 @@ class App:
             self.live_var.set(f"http://{self.host}:{self.s['port']}/live?k={self.s['view_key']}")
 
     def _loop(self):
+        try:
+            self._loop_once()
+        except Exception:  # noqa: BLE001 - keep the window alive and updating
+            log.exception("control window update failed")
+        self.root.after(500, self._loop)
+
+    def _loop_once(self):
         self.ctl.tick()
         try:
             while True:
@@ -181,25 +207,24 @@ class App:
             when = "until you turn it off" if left is None else f"{left // 60}:{left % 60:02d} left"
             b = c.budget_text()
             scope = "see and click ANYTHING on this computer" if c.whole else "click Submit and spend Robux"
-            self.banner.config(bg=RED, text=f"FULL ACCESS ON - Grok Bot can {scope}\n{when}" + (f"  ·  budget {b}" if b else ""))
+            self.banner.config(bg=RED, text=f"FULL ACCESS ON - the AI can {scope}\n{when}" + (f"  ·  budget {b}" if b else ""))
             self.full_btn.config(text="Turn OFF Full Access", command=lambda: c.end_full("turned off by Noah"))
         else:
             if c.paused:
-                self.banner.config(bg="#8a6d00", text="PAUSED - Grok Bot can't do anything")
+                self.banner.config(bg="#8a6d00", text="PAUSED - the AI can't do anything")
             elif c.locked:
                 self.banner.config(bg="#8a6d00", text="LOCKED - a payment window was seen. Deal with it, then Resume.")
             else:
-                plug = "plugin connected" if self.bridge.connected() else "plugin's Grok Bot mode is off"
-                self.banner.config(bg=GREEN, text=f"NORMAL - Grok Bot fills forms; YOU click Submit\n({plug})")
+                plug = "plugin connected" if self.bridge.connected() else "plugin's AI helper mode is off"
+                self.banner.config(bg=GREEN, text=f"NORMAL - the AI fills forms; YOU click Submit\n({plug})")
             self.full_btn.config(text="Turn on Full Access…", command=self.full_dialog)
         self.pause_btn.config(text="Resume" if (c.paused or c.locked) else "Pause")
-        self.root.after(500, self._loop)
 
     # actions ----------------------------------------------------------------------------------
     def load_list(self):
         try:
             n = self.ctl.load_list(self.pyperclip.paste())
-            self._event(f"Loaded the upload list ({n} items). Grok Bot can read it now.")
+            self._event(f"Loaded the upload list ({n} items). The AI can read it now.")
         except ValueError:
             messagebox.showinfo("Studio Control", "The clipboard doesn't hold the plugin's upload list.\n\nIn Studio click 'Copy list for the helper', press Ctrl+C, then click this again.", parent=self.root)
 
@@ -209,6 +234,35 @@ class App:
             self._event("Grok Bot prompt copied (with the address and key). Paste it into Grok Bot.")
         except OSError as e:
             messagebox.showwarning("Studio Control", f"Couldn't read the prompt: {e}", parent=self.root)
+
+    def setup_claude(self, quiet=False, only_if_there=False):
+        folder = bundle.claude_folder()
+        if only_if_there and not os.path.isdir(folder):
+            return
+        try:
+            folder, notes = bundle.setup_claude_code(f"http://127.0.0.1:{self.s['port']}", self.s["key"], folder)
+        except OSError as e:
+            self._event(f"Couldn't set up the Claude Code folder: {e}")
+            if not quiet:
+                messagebox.showwarning("Studio Control", f"Couldn't set up the Claude Code folder:\n{e}", parent=self.root)
+            return
+        if notes or not quiet:
+            self._event(f"Claude Code folder: {folder}" + (" (" + ", ".join(notes) + ")" if notes else " (up to date)"))
+        if not quiet:
+            messagebox.showinfo("Claude Code is set up",
+                                f"Folder: {folder}\n\n"
+                                "1. Open Claude Code in that folder (Claude desktop app: Code tab, pick the folder; "
+                                "or a terminal: cd into it and run claude).\n"
+                                "2. Say: start\n\n"
+                                "It reads CLAUDE.md there for the rules. It can't click this window, so only you can "
+                                "turn on Full Access.", parent=self.root)
+
+    def open_claude_folder(self):
+        folder = bundle.claude_folder()
+        if not os.path.isdir(folder):
+            self.setup_claude()
+        if os.path.isdir(folder):
+            os.startfile(folder)
 
     def install_plugin(self, quiet=False):
         try:
@@ -235,12 +289,13 @@ class App:
         self._event("All no-click zones removed.")
 
     def new_key(self):
-        if not messagebox.askyesno("New key", "Make a new key? Grok Bot will need the new one (studioctl setup).", parent=self.root):
+        if not messagebox.askyesno("New key", "Make a new key? The Claude Code folder gets it automatically; Grok Bot will need the new one (studioctl setup).", parent=self.root):
             return
         netconfig.new_key(SETTINGS, self.s)
         self._start_server()
         self._show_connection()
-        self._event("New key made - give Grok Bot the new key.")
+        self._event("New key made.")
+        self.setup_claude(quiet=True, only_if_there=True)
 
     def full_dialog(self):
         d = tk.Toplevel(self.root)
@@ -249,7 +304,7 @@ class App:
         d.grab_set()
         tk.Label(d, text="⚠ Full Access", font=("Segoe UI", 16, "bold"), fg=RED).pack(padx=16, pady=(14, 4), anchor="w")
         tk.Label(d, wraplength=440, justify="left", font=("Segoe UI", 10),
-                 text="Full Access lets Grok Bot click Submit, pay upload fees in Robux, and change anything "
+                 text="Full Access lets the AI click Submit, pay upload fees in Robux, and change anything "
                       "in Studio on this account.").pack(padx=16, anchor="w")
         kept = [HARD_LABELS[k] for k in self.ctl.policy.hard_block_names()]
         tk.Label(d, wraplength=440, justify="left", fg="#555",
@@ -258,7 +313,7 @@ class App:
 
         whole = tk.BooleanVar(value=bool(self.s.get("full_access_whole_computer_default", True)))
         tk.Checkbutton(d, variable=whole, wraplength=420, justify="left", fg=RED,
-                       text="Whole computer: Grok Bot can see and click EVERY app and window (browser, Discord, "
+                       text="Whole computer: the AI can see and click EVERY app and window (browser, Discord, "
                             "files...), not just Studio. Close anything private (banking, passwords, email) first.").pack(padx=16, pady=(8, 0), anchor="w")
 
         tk.Label(d, text="Time limit", font=("Segoe UI", 10, "bold")).pack(padx=16, pady=(10, 0), anchor="w")
@@ -316,7 +371,7 @@ def selftest():
     import pyperclip  # noqa: F401
 
     from studiocontrol.driver_windows import WindowsDriver  # noqa: F401
-    for rel in ("client/studioctl.py", "GROK_BOT_PROMPT.md", "plugin/" + bundle.PLUGIN_FILE):
+    for rel in ("client/studioctl.py", "GROK_BOT_PROMPT.md", "CLAUDE_CODE.md", "tools/studioctl.exe", "plugin/" + bundle.PLUGIN_FILE):
         if not os.path.exists(bundle.resource(rel)):
             raise SystemExit(f"missing packed file: {rel}")
     if "ADDRESS" in bundle.grok_prompt("http://x", "k"):
@@ -332,4 +387,12 @@ if __name__ == "__main__":
     if sys.platform != "win32":
         print("This runs on the Windows PC that has Roblox Studio.")
         sys.exit(1)
-    App().run()
+    try:
+        app = App()
+    except Exception as e:  # noqa: BLE001 - the exe has no console: show the problem instead of vanishing
+        log.exception("Studio Control couldn't start")
+        r = tk.Tk()
+        r.withdraw()
+        messagebox.showerror("Studio Control couldn't start", f"{e}\n\nDetails are in {LOG}.")
+        sys.exit(1)
+    app.run()

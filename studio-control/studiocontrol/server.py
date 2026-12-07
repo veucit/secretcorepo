@@ -11,6 +11,9 @@ for it, on purpose.
   GET  /text?window=ID              the window's controls/text via UI Automation
   POST /focus     {"window": ID}
   POST /click     {"window": ID, "x": .., "y": .., "button": "left"|"right", "double": false}
+  POST /pick {"kind": "mesh"|"textures", "folder": "...", "files": [...], "all": false}   load files through Studio's picker
+  POST /easy {"op": "batch_start"|"batch_status"|"continue", "args": {...}}   the plugin's hands-free run
+  POST /thumb-info {"title": "..."}   what an item's thumbnail looks like inside
   POST /discard {"window": DIALOG}   close an upload form without uploading (Escape, then Discard)
   POST /await-upload {"window": DIALOG, "timeout": 60}   after fill-item: wait for Roblox's answer
   POST /click-text {"window": ID, "text": "Save to Roblox", "nth": null}   OCR the window, click that text
@@ -127,6 +130,10 @@ class Controller:
         self.shot_format = s.get("screenshot_format", "jpeg")
         self.shot_width = int(s.get("screenshot_max_width", 1000))
         self.fill_recipe = s.get("fill_recipe")  # None = fillitem.DEFAULT_RECIPE
+        # folders the AI may load hair files from through Studio's file picker (Noah's choice)
+        home = os.path.expanduser("~")
+        self.pick_folders = [os.path.expandvars(os.path.expanduser(f)) for f in
+                             (s.get("pick_folders") or [os.path.join(home, "Downloads")])]
 
     # files ----------------------------------------------------------------------------------
     def _path(self, name):
@@ -454,6 +461,7 @@ class Controller:
             "whole_computer": self.mode == "full" and self.whole,
             "plugin_connected": bool(self.bridge and self.bridge.connected()),
             "plugin": self.bridge.plugin_info() if self.bridge else None,
+            "hands_free_run": self.bridge.easy if self.bridge else None,
             "full_access_time_left_s": left,
             "full_access_budget": self.budget if self.mode == "full" else None,
             "full_access_spent": self.spent if self.mode == "full" else None,
@@ -827,6 +835,125 @@ class Controller:
                 raise Refused("Noah has paused remote control.", 423)
             return fillitem.run(self, title, bool(submit), stop_at_confirm=bool(stop_at_confirm))
 
+    PICK_EXT = {"mesh": (".obj", ".fbx"), "textures": (".png", ".jpg", ".jpeg")}
+
+    def _pick_paths(self, kind, folder, files, all_files):
+        """Check what the AI asked to load: only in Noah's allowed folders, only hair files."""
+        if kind not in self.PICK_EXT:
+            raise Refused("Say --mesh or --textures.", 400)
+        if not isinstance(folder, str) or not folder.strip():
+            raise Refused("Say which folder.", 400)
+        real = os.path.realpath(os.path.expandvars(os.path.expanduser(folder.strip())))
+        roots = [os.path.realpath(r) for r in self.pick_folders]
+        if not any(os.path.normcase(real) == os.path.normcase(r) or
+                   os.path.normcase(real).startswith(os.path.normcase(r) + os.sep) for r in roots):
+            raise Refused(f"I only open files from {', '.join(self.pick_folders)} (Noah's choice in control_settings.json, "
+                          "\"pick_folders\"). Ask Noah to put the files there.")
+        if not os.path.isdir(real):
+            raise Refused(f"There's no folder {folder}.", 404)
+        ext = self.PICK_EXT[kind]
+        if all_files:
+            files = sorted(n for n in os.listdir(real) if n.lower().endswith(ext) and os.path.isfile(os.path.join(real, n)))
+        files = [f for f in (files or []) if isinstance(f, str) and f.strip()]
+        if not files:
+            raise Refused(f"No {'/'.join(ext)} files to load in {folder}.", 404)
+        out = []
+        for f in files:
+            f = f.strip()
+            if os.path.basename(f) != f or f in (".", "..") or '"' in f:
+                raise Refused(f"\"{f}\" must be a plain file name inside the folder.", 400)
+            if not f.lower().endswith(ext):
+                raise Refused(f"\"{f}\" isn't a {'/'.join(ext)} file.", 400)
+            full = os.path.join(real, f)
+            if not os.path.isfile(full):
+                raise Refused(f"There's no file {f} in {folder}.", 404)
+            out.append((f, full, os.path.getsize(full)))
+        if kind == "mesh" and len(out) != 1:
+            raise Refused("Give exactly one mesh file.", 400)
+        return real, out
+
+    def pick_files(self, kind, folder, files=None, all_files=False):
+        """Load hair files into the plugin through Studio's own file picker: the plugin opens it,
+        then I type the folder and the file names into its "File name" box and press Open."""
+        real, picked = self._pick_paths(kind, folder, files, all_files)
+        if not (self.bridge and self.bridge.connected()):
+            raise Refused("The plugin's AI helper mode isn't on.")
+        if not hasattr(self.d, "file_dialog_submit"):
+            raise Refused("This PC can't fill Windows' file picker.")
+        with self._lock:
+            self._guard()
+            before = {w["id"] for w in self.d.studio_windows()}
+            res = self.bridge.command("pick_" + ("mesh" if kind == "mesh" else "textures"), "", timeout=10)
+            if not res.get("ok"):
+                raise Refused("The plugin couldn't open the picker: " + str(res.get("message")))
+            dlg, waited = None, 0.0
+            while dlg is None and waited < 15:
+                self.sleep(0.3)
+                waited += 0.3
+                dlg = next((w for w in self.d.studio_windows() if w["id"] not in before and self.d.is_file_dialog(w["id"])), None)
+            if dlg is None:
+                raise Refused("Studio's file picker didn't open (or Windows can't see it). Ask Noah to look at Studio.")
+            self.on_event(f"pick: filling Studio's file picker ({len(picked)} file(s) from {real})")
+            if kind == "mesh":
+                ok = self.d.file_dialog_submit(dlg["id"], picked[0][1])
+            else:
+                ok = self.d.file_dialog_submit(dlg["id"], real)  # go to the folder
+                self.sleep(0.8)
+                names = " ".join(f'"{n}"' for n, _, _ in picked)
+                ok = ok and self.d.file_dialog_submit(dlg["id"], names)
+            closed, waited = False, 0.0
+            while waited < 10:
+                self.sleep(0.3)
+                waited += 0.3
+                if not any(w["id"] == dlg["id"] for w in self.d.studio_windows()):
+                    closed = True
+                    break
+            if not ok or not closed:
+                self.d.file_dialog_cancel(dlg["id"])
+                raise Refused("Studio's file picker didn't take the files (it's cancelled now). Check the names and try again.")
+            picker, waited = None, 0.0
+            while waited < 30:
+                picker = (self.bridge.easy or {}).get("picker") or {}
+                if picker.get("state") in ("done", "cancelled", "error"):
+                    break
+                self.sleep(0.5)
+                waited += 0.5
+            loaded = picker.get("files") or [] if picker else []
+            out = {"ok": picker.get("state") == "done", "state": picker.get("state"), "folder": real,
+                   "files": [{"name": n, "bytes": size} for n, _, size in picked],
+                   "loaded": loaded, "error": picker.get("error")}
+            if picker.get("state") == "done" and len(loaded) != len(picked):
+                out["warning"] = f"Asked for {len(picked)} file(s), the plugin has {len(loaded)}."
+            return out
+
+    EASY_OPS = ("batch_start", "batch_status", "continue")
+
+    def easy_op(self, op, args=None):
+        """The plugin's hands-free run: start it, ask where it is, or Continue after a pause."""
+        if op not in self.EASY_OPS:
+            raise Refused("Unknown step.", 400)
+        if not (self.bridge and self.bridge.connected()):
+            raise Refused("The plugin's AI helper mode isn't on.")
+        clean = {}
+        for k in ("style", "hair_type"):
+            if isinstance((args or {}).get(k), str):
+                clean[k] = args[k][:80]
+        for k in ("pause_fit", "pause_thumb"):
+            if isinstance((args or {}).get(k), bool):
+                clean[k] = args[k]
+        res = self.bridge.command(op, "", timeout=15, args=clean or None)
+        self.on_event(f"hands-free run: {op} -> {res.get('message')}")
+        return {"ok": bool(res.get("ok")), "message": res.get("message"), "easy": self.bridge.easy}
+
+    def plugin_inspect_thumb(self, title):
+        if not (self.bridge and self.bridge.connected()):
+            raise Refused("The plugin's AI helper mode isn't on.")
+        hit = self.bridge.find(title)
+        if not hit:
+            raise Refused(f"No item called {title}.", 404)
+        res = self.bridge.command("inspect_thumb", hit["title"], item=hit.get("id"))
+        return {"ok": bool(res.get("ok")), "message": res.get("message")}
+
     def discard_upload(self, wid=None):
         """Close an upload form without uploading: Escape, then Roblox's own "Discard" button (read
         off the screen). Never a click near the fee button."""
@@ -1175,6 +1302,12 @@ def make_handler(controller, token, view_key=None):
                     self._send(200, controller.wait_for(b.get("window"), b.get("texts"), b.get("change", True), b.get("timeout", 30), b.get("shot", False), b.get("ocr")))
                 elif path == "/done":
                     self._send(200, controller.mark_done(b.get("title"), plugin=True))
+                elif path == "/pick":
+                    self._send(200, controller.pick_files(b.get("kind"), b.get("folder"), b.get("files"), b.get("all", False)))
+                elif path == "/easy":
+                    self._send(200, controller.easy_op(b.get("op"), b.get("args")))
+                elif path == "/thumb-info":
+                    self._send(200, controller.plugin_inspect_thumb(b.get("title")))
                 elif path == "/discard":
                     self._send(200, controller.discard_upload(b.get("window")))
                 elif path == "/await-upload":

@@ -13,6 +13,7 @@ local Workspace = game:GetService("Workspace")
 
 local Root = script.Parent.Parent
 local Validation = require(Root.Core.Validation)
+local HairTypes = require(Root.Core.HairTypes)
 local Plain = require(Root.Core.Plain)
 local Util = require(script.Parent.Util)
 local Store = require(script.Parent.Store)
@@ -161,6 +162,7 @@ function EasyMode.run(state: State, settings, deps: Deps): Report
 	local s = table.clone(settings)
 	s.style = if state.style ~= "" then state.style else state.mesh.name
 	s.hairType = state.hairType
+	s.thumbnail = HairTypes.camera(s.hairType, s.thumbnail) -- framed for this hair type
 
 	progress(0.05, "Reading your hair mesh…")
 	local meshPart, meshErr = EasyMode.resolveMesh(state.mesh :: MeshSource, s, deps)
@@ -281,7 +283,7 @@ function EasyMode.fixAll(item: ItemResult, s, limits): number
 end
 
 -- Tweak: same move on the master and every not-yet-uploaded color, so they stay identical.
-function EasyMode.tweak(s, op: "move" | "scale", value: any): number
+function EasyMode.tweak(s, op: "move" | "scale" | "rotate", value: any): number
 	local targets = {}
 	local master = Store.getMaster(s.style)
 	if master then
@@ -295,6 +297,8 @@ function EasyMode.tweak(s, op: "move" | "scale", value: any): number
 	for _, acc in targets do
 		if op == "move" then
 			Fitter.nudge(acc, s.attachment, value)
+		elseif op == "rotate" then
+			Fitter.rotate(acc, s.attachment, value)
 		else
 			Fitter.scale(acc, value)
 		end

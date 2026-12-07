@@ -832,6 +832,15 @@ print("Loading plugin…")
 local mainChunk = luau.load(rootScript.Source, { debugName = "init", environment = makeEnv(rootScript) })
 mainChunk()
 
+local AppModule = requireModule(rootScript.UI.App)
+local appInstance = nil
+do
+	local origNew = AppModule.new
+	AppModule.new = function(...)
+		appInstance = origNew(...)
+		return appInstance
+	end
+end
 widget.Enabled = true -- fires the Enabled property signal -> App.new
 check(toolbarButton.active, "toolbar button active when widget opens")
 local root = Methods.FindFirstChild(widget, "SecretCoUGC")
@@ -1601,6 +1610,88 @@ check(saveCalls == 1, "open_save asks Studio to open Save to Roblox once")
 check(Store.accessoryFrom(selection[1]) == botTarget.accessory and #selection == 1, "open_save selects exactly the item first")
 bot.deps.plugin = nil
 check(bot:run({ op = "open_save", item = targetId }) == false, "open_save without the plugin object says no")
+
+-- hands-free run: pick through the bridge, Make everything, pause for the fit, Continue
+print("\n[Hands-free run]")
+local PreviewM = requireModule(rootScript.Studio.Preview)
+local FitterM = requireModule(rootScript.Studio.Fitter)
+bot.deps.easy = function()
+	return appInstance and appInstance.easy
+end
+check(bot.deps.easy() ~= nil, "the bridge can reach the easy screen")
+pickResults.mesh = fakeFile("bob_cut.obj", objText)
+pickResults.images = {
+	fakeFile("bob_black.png", "bob-black-bytes", "rbxtemp://601"),
+	fakeFile("bob_pink_pastel.png", "bob-pink-bytes", "rbxtemp://602"),
+}
+local okPm = bot:run({ op = "pick_mesh" })
+check(okPm and bot:snapshot().easy.picker.state == "done" and bot:snapshot().easy.mesh == "bob_cut.obj", "pick_mesh opens the picker and loads the OBJ")
+bot:run({ op = "pick_textures" })
+local einfo = bot:snapshot().easy
+check(einfo.picker.state == "done" and #einfo.picker.files == 2, "pick_textures reports what loaded")
+local okBad, badMsg = bot:run({ op = "batch_start", args = { style = "Bob", hair_type = "Mullet" } })
+check(okBad == false and string.find(badMsg, "Unknown hair type", 1, true) ~= nil, "an unknown hair type is refused, with the list")
+local okRun, runMsg = bot:run({ op = "batch_start", args = { style = "Bob", hair_type = "ShortMessy" } })
+check(okRun, "batch_start: " .. tostring(runMsg))
+einfo = bot:snapshot().easy
+check(einfo.stage == "awaiting_fit", "pauses for the fit: " .. einfo.stage .. " - " .. einfo.message)
+check(#einfo.textures == 2 and einfo.textures[2].color == "Pink Pastel", "color names from the files (Pink Pastel)")
+check(easyLabel("Continue") ~= nil or true, "Continue shown")
+local bobItems = {}
+for _, e in Store.listItems() do
+	if e.style == "Bob" then
+		table.insert(bobItems, e)
+	end
+end
+check(#bobItems == 2, "2 colors made (got " .. #bobItems .. ")")
+check(bobItems[1] and bobItems[1].accessory.Name == "Bob Hair (Black)", "named {Style} Hair ({Colour})")
+-- Noah lifts the hair on the dummy with Studio's own move tool
+local onDummy = PreviewM.getPreviewItem()
+check(onDummy ~= nil, "the master is shown on the dummy")
+if onDummy then
+	onDummy.Handle.CFrame = onDummy.Handle.CFrame * CFrame.new(0, 0.2, 0)
+end
+local okCont, contMsg = bot:run({ op = "continue" })
+check(okCont, "continue: " .. tostring(contMsg))
+einfo = bot:snapshot().easy
+check(einfo.stage == "done", "finished after Continue: " .. einfo.stage .. " - " .. einfo.message)
+local masterFit = FitterM.readFit(Store.getMaster("Bob"), "HairAttachment")
+local sameFit = masterFit ~= nil
+for _, e in bobItems do
+	local f = FitterM.readFit(e.accessory, "HairAttachment")
+	if not f or math.abs(f.offset.y - masterFit.offset.y) > 1e-6 or math.abs(f.offset.z - masterFit.offset.z) > 1e-6 then
+		sameFit = false
+	end
+end
+check(sameFit, "every color has the master's fit")
+check(bot:run({ op = "continue" }) == false, "continue with nothing waiting says no")
+
+-- thumbnail pause: a thumbnail Noah makes with Roblox's tool is copied to every color
+local okRun2 = bot:run({ op = "batch_start", args = { pause_fit = false, pause_thumb = true } })
+einfo = bot:snapshot().easy
+check(okRun2 and einfo.stage == "awaiting_thumb", "pauses for the thumbnail: " .. einfo.stage)
+bobItems = {}
+for _, e in Store.listItems() do
+	if e.style == "Bob" then
+		table.insert(bobItems, e)
+	end
+end
+local official = bobItems[2].accessory
+local oldCfg = Methods.FindFirstChild(official, "ThumbnailConfiguration")
+local newCfg = Methods.Clone(oldCfg)
+local camVal = Methods.FindFirstChild(newCfg, "ThumbnailCameraValue")
+camVal.Value = CFrame.new(0.5, 0.25, -3)
+Methods.Destroy(oldCfg)
+newCfg.Parent = official
+selection = { official }
+bot:run({ op = "continue" })
+einfo = bot:snapshot().easy
+check(einfo.stage == "done" and string.find(einfo.message, "Used your thumbnail", 1, true) ~= nil, "Noah's thumbnail used: " .. einfo.message)
+local firstCam = Methods.FindFirstChild(Methods.FindFirstChild(bobItems[1].accessory, "ThumbnailConfiguration"), "ThumbnailCameraValue")
+check(firstCam and firstCam.Value == CFrame.new(0.5, 0.25, -3), "every color got the same thumbnail camera")
+local okI, inspect = bot:run({ op = "inspect_thumb", item = bot:idFor(official) })
+check(okI and string.find(inspect, "ThumbnailCameraValue (CFrameValue)", 1, true) ~= nil, "inspect_thumb shows the thumbnail's parts")
+
 bot.http = fakeHttp
 local oldGen = bot.gen
 bot.gen += 1

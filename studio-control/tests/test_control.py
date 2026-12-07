@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -1843,6 +1844,80 @@ class OcrToolTests(unittest.TestCase):
         self.assertIn('"Cancel"', str(e.exception))
 
 
+class PickTests(unittest.TestCase):
+    """studioctl pick: Studio's own file picker, filled in for the AI - only from allowed folders."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dl = os.path.join(self.tmp.name, "Downloads")
+        self.hair = os.path.join(self.dl, "bob")
+        os.makedirs(self.hair)
+        for n in ("bob_black.png", "bob_pink_pastel.png", "notes.txt", "bob.obj"):
+            with open(os.path.join(self.hair, n), "wb") as f:
+                f.write(b"x" * 10)
+        self.elsewhere = os.path.join(self.tmp.name, "Documents")
+        os.makedirs(self.elsewhere)
+        with open(os.path.join(self.elsewhere, "a.png"), "wb") as f:
+            f.write(b"x")
+        self.d = FakeDriver()
+        self.typed = []
+        test = self
+
+        class Bridge:
+            easy = None
+
+            def connected(self):
+                return True
+
+            def command(self, op, title, timeout=8.0, wait=None, item=None, args=None):
+                test.typed.append(("op", op))
+                test.d.wins.append({"id": 700, "title": "Open", "rect": [300, 200, 1100, 700]})
+                return {"ok": True, "message": "opening"}
+        self.b = Bridge()
+
+        def submit(hwnd, text):
+            self.typed.append(("typed", text))
+            if text.startswith('"') or text.lower().endswith(".obj"):
+                names = [t for t in text.split('"') if t.strip()] if text.startswith('"') else [os.path.basename(text)]
+                self.d.wins = [w for w in self.d.wins if w["id"] != 700]
+                self.b.easy = {"picker": {"state": "done", "files": [{"name": n} for n in names]}}
+            return True
+        self.d.is_file_dialog = lambda hwnd: hwnd == 700
+        self.d.file_dialog_submit = submit
+        self.d.file_dialog_cancel = lambda hwnd: self.typed.append(("cancel",))
+        self.c = Controller(self.d, {"min_seconds_between_actions": 0, "pick_folders": [self.dl]}, sleep=lambda s: None)
+        self.c.bridge = self.b
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_textures_folder_then_names(self):
+        r = self.c.pick_files("textures", self.hair, all_files=True)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual([f["name"] for f in r["files"]], ["bob_black.png", "bob_pink_pastel.png"])  # not notes.txt
+        self.assertEqual(self.typed[1:], [("typed", os.path.realpath(self.hair)),
+                                          ("typed", '"bob_black.png" "bob_pink_pastel.png"')])
+        self.assertEqual(len(r["loaded"]), 2)
+
+    def test_one_mesh(self):
+        r = self.c.pick_files("mesh", self.hair, ["bob.obj"])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.typed[1], ("typed", os.path.join(os.path.realpath(self.hair), "bob.obj")))
+
+    def test_only_allowed_folders_and_plain_names(self):
+        for folder, files in ((self.elsewhere, ["a.png"]), (os.path.join(self.hair, ".."), ["../../Documents/a.png"]),
+                              (self.hair, ["notes.txt"]), (self.hair, ["missing.png"]), (self.hair, ['a" "b.png'])):
+            with self.assertRaises(Refused):
+                self.c.pick_files("textures", folder, files)
+        self.assertEqual(self.typed, [])  # nothing was opened or typed
+
+    def test_picker_that_does_not_take_the_files_is_cancelled(self):
+        self.d.file_dialog_submit = lambda hwnd, text: self.typed.append(("typed", text)) or True  # never closes
+        with self.assertRaises(Refused):
+            self.c.pick_files("textures", self.hair, ["bob_black.png"])
+        self.assertIn(("cancel",), self.typed)
+
+
 class RunAllTests(unittest.TestCase):
     """studioctl run-all, with the server faked."""
 
@@ -1904,6 +1979,30 @@ class RunAllTests(unittest.TestCase):
         code, out = self.run_all(submit=True, stop_at_confirm=True)
         self.assertEqual(code, 0, out)
         self.assertEqual({b["window"] for p, b in self.calls if p == "/await-upload"}, {7})
+
+    def test_batch_hair_waits_at_the_fit_then_hands_over(self):
+        stages = iter(["making", "awaiting_fit", "awaiting_fit", "fitting", "done"])
+        sent = []
+        old_post = studioctl.post
+
+        def post(url, key, path, body, timeout=30):
+            if path == "/easy":
+                sent.append(body)
+                if body["op"] == "batch_start":
+                    return {"ok": True, "message": "started", "easy": {"stage": "making"}}
+                return {"ok": True, "message": "", "easy": {"stage": next(stages), "message": "m", "made": 2}}
+            return old_post(url, key, path, body, timeout)
+        studioctl.post = post
+        a = argparse.Namespace(style="Bob", type="ShortMessy", mesh=None, textures=None, files=None, no_pause_fit=False,
+                               pause_thumb=False, wait=3600, then="fill", limit=1)
+        out = io.StringIO()
+        with unittest.mock.patch("studioctl.time.sleep"), contextlib.redirect_stdout(out):
+            code = studioctl.batch_hair({}, "u", "k", a)
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertEqual(sent[0]["args"], {"style": "Bob", "hair_type": "ShortMessy", "pause_fit": True, "pause_thumb": False})
+        events = [json.loads(x)["event"] for x in out.getvalue().splitlines() if x.startswith("{\"event")]
+        self.assertEqual(events, ["started", "making", "awaiting_fit", "fitting", "done"])
+        self.assertTrue([1 for p, _ in self.calls if p == "/fill-item"])  # then run-all
 
     def test_window_closed_without_success_stops(self):
         self.fill = lambda body: {"ok": True, "stage": "filled", "message": "ready", "window": 7, "dialog": 7, "steps": []}

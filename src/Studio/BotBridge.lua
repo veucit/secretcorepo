@@ -48,6 +48,7 @@ export type Deps = {
 	onStatus: ((boolean, string?) -> ())?, -- connected / not connected (+ why: "permission", "not running")
 	http: any?, -- HttpService (tests pass a fake)
 	plugin: any?, -- the plugin object (open_save uses plugin:SaveSelectedToRoblox)
+	easy: (() -> any)?, -- the easy screen (hands-free run: pickers, Make everything, Continue)
 }
 
 function BotBridge.new(deps: Deps)
@@ -186,6 +187,32 @@ function BotBridge:checkSome(n: number, gen: number?)
 	end
 end
 
+-- Commands this version knows (Studio Control only sends a copy the commands it lists).
+BotBridge.OPS = {
+	"select",
+	"is_selected",
+	"prep",
+	"open_save",
+	"mark_uploaded",
+	"inspect_thumb",
+	"pick_mesh",
+	"pick_textures",
+	"batch_start",
+	"batch_status",
+	"continue",
+}
+-- handled by the easy screen's hands-free run (no item needed)
+local EASY_OPS = { pick_mesh = true, pick_textures = true, batch_start = true, batch_status = true, continue = true }
+
+local function easyInfo(self)
+	local easy = self.deps.easy and self.deps.easy()
+	if not easy or not easy.batchInfo then
+		return nil
+	end
+	local ok, info = pcall(easy.batchInfo)
+	return if ok then info else nil
+end
+
 function BotBridge:snapshot()
 	local s = self.deps.settings()
 	local raw = {}
@@ -240,7 +267,8 @@ function BotBridge:snapshot()
 		-- so Studio Control can tell this copy of the plugin apart from an older one loaded too
 		plugin_version = BuildInfo.version,
 		instance = self.instance,
-		ops = { "select", "is_selected", "prep", "open_save", "mark_uploaded" },
+		ops = BotBridge.OPS,
+		easy = easyInfo(self),
 	}
 end
 
@@ -255,6 +283,16 @@ function BotBridge:run(cmd): (boolean, string, any)
 	if cmd.op == "deselect" then -- needs no item
 		Selection:Set({})
 		return true, "nothing selected", nil
+	end
+	if EASY_OPS[cmd.op] then
+		local easy = self.deps.easy and self.deps.easy()
+		if not easy or not easy.batchOp then
+			return false, "Open the plugin's easy screen in Studio (not Advanced tools) first.", nil
+		end
+		if cmd.op ~= "batch_status" and cmd.op ~= "continue" and busy() then
+			return false, "Studio is busy with another step. Try again in a moment.", nil
+		end
+		return easy.batchOp(cmd.op, cmd.args)
 	end
 	local e, err = self:entryFor(cmd)
 	if not e then
@@ -318,6 +356,45 @@ function BotBridge:run(cmd): (boolean, string, any)
 			end
 		end)
 		return true, "opening Save to Roblox", where
+	elseif cmd.op == "inspect_thumb" then
+		-- what a thumbnail looks like inside (e.g. one made with Roblox's UGC Custom Thumbnail Tool),
+		-- so we can match its exact format
+		local cfg = e.accessory:FindFirstChild("ThumbnailConfiguration")
+		if not cfg then
+			return false, "It has no ThumbnailConfiguration.", where
+		end
+		local handle = Util.findHandle(e.accessory)
+		local lines = { cfg.ClassName .. " " .. cfg.Name }
+		for k, v in cfg:GetAttributes() do
+			table.insert(lines, "  attribute " .. k .. " = " .. tostring(v))
+		end
+		for _, d in cfg:GetDescendants() do
+			local value = ""
+			local okV, v = pcall(function()
+				return (d :: any).Value
+			end)
+			if okV then
+				if typeof(v) == "Instance" then
+					value = v:GetFullName()
+				elseif typeof(v) == "CFrame" then
+					local cf = v :: CFrame
+					local rx, ry, rz = cf:ToEulerAnglesXYZ()
+					value = string.format("pos (%.3f, %.3f, %.3f) rot (%.1f, %.1f, %.1f)", cf.X, cf.Y, cf.Z, math.deg(rx), math.deg(ry), math.deg(rz))
+					if handle then
+						local w = handle.CFrame * cf
+						value ..= string.format(" | if relative to Handle: camera %.3f studs from it", (w.Position - handle.Position).Magnitude)
+						value ..= string.format(" | if world: %.3f studs from Handle", (cf.Position - handle.Position).Magnitude)
+					end
+				else
+					value = tostring(v)
+				end
+			end
+			table.insert(lines, "  " .. d:GetFullName():sub(#cfg:GetFullName() + 2) .. " (" .. d.ClassName .. ")" .. (if value ~= "" then " = " .. value else ""))
+		end
+		if handle then
+			table.insert(lines, string.format("  Handle size (%.3f, %.3f, %.3f)", handle.Size.X, handle.Size.Y, handle.Size.Z))
+		end
+		return true, table.concat(lines, "\n"), where
 	elseif cmd.op == "mark_uploaded" then
 		Util.record("Mark uploaded (AI helper)", function()
 			Store.setMeta(e.wrapper, "Uploaded", true)

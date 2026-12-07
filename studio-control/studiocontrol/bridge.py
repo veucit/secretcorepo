@@ -31,6 +31,7 @@ class Bridge:
         self._results = {}
         self._cancelled = set()
         self._cv = threading.Condition()
+        self.easy = None  # the easy screen's hands-free run, as the plugin last reported it
         self.copies = {}  # plugin copy -> {"at", "version", "ops"}: Studio may load two copies
 
 
@@ -68,6 +69,7 @@ class Bridge:
             items = data.get("items")
             if isinstance(items, list):
                 self.items = [i for i in items if isinstance(i, dict)][:500]
+            self.easy = data.get("easy") if isinstance(data.get("easy"), dict) else None
             self.selected = data.get("selected")
             self.selected_id = data.get("selected_id")
             self.last_sync = self.clock()
@@ -86,7 +88,7 @@ class Bridge:
         return {"ok": True}
 
     # Studio Control side --------------------------------------------------------------------
-    def command(self, op, title, timeout=8.0, wait=None, item=None):
+    def command(self, op, title, timeout=8.0, wait=None, item=None, args=None):
         """Queue a command for the plugin and wait for its answer. Returns the result dict."""
         if not self.connected():
             return {"ok": False, "message": "The plugin's AI helper mode isn't on (Studio > Secret Co UGC Setup > tick \"AI helper mode\")."}
@@ -96,6 +98,8 @@ class Bridge:
             cmd = {"id": cid, "op": op, "title": title}
             if item:
                 cmd["item"] = item  # the plugin's unique id: exact even when names repeat
+            if args:
+                cmd["args"] = args
             self._pending.append(cmd)
             end = self.clock() + timeout
             while cid not in self._results:

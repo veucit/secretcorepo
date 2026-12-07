@@ -11,14 +11,17 @@
 local ThumbnailMath = {}
 
 export type Vec3 = { x: number, y: number, z: number }
-export type Preset = { name: string?, yaw: number, pitch: number, zoom: number, fov: number }
+-- fill: how much of the picture the hair fills (0.8 = 80%, framed on its own box, the way
+-- Marketplace hair thumbnails look); lift: move the aim point up (+) or down (-) by this share of
+-- the item's height (long hair looks better aimed a little low). Both optional.
+export type Preset = { name: string?, yaw: number, pitch: number, zoom: number, fov: number, fill: number?, lift: number? }
 
 ThumbnailMath.BuiltIn = {
-	{ name = "Front 3/4", yaw = 30, pitch = 12, zoom = 1.0, fov = 30 },
-	{ name = "Front", yaw = 0, pitch = 5, zoom = 1.0, fov = 30 },
-	{ name = "Side", yaw = 90, pitch = 5, zoom = 1.0, fov = 30 },
-	{ name = "Back 3/4", yaw = 150, pitch = 12, zoom = 1.0, fov = 30 },
-	{ name = "Top 3/4", yaw = 30, pitch = 40, zoom = 1.05, fov = 30 },
+	{ name = "Front 3/4", yaw = 28, pitch = 10, zoom = 1.0, fov = 32, fill = 0.8 },
+	{ name = "Front", yaw = 0, pitch = 5, zoom = 1.0, fov = 32, fill = 0.8 },
+	{ name = "Side", yaw = 90, pitch = 5, zoom = 1.0, fov = 32, fill = 0.8 },
+	{ name = "Back 3/4", yaw = 150, pitch = 12, zoom = 1.0, fov = 32, fill = 0.8 },
+	{ name = "Top 3/4", yaw = 30, pitch = 40, zoom = 1.0, fov = 32, fill = 0.8 },
 } :: { Preset }
 
 function ThumbnailMath.getBuiltIn(name: string): Preset?
@@ -46,11 +49,157 @@ function ThumbnailMath.distance(size: Vec3, fovDeg: number, zoom: number): numbe
 	return (radius / math.sin(half)) * math.max(zoom, 0.05)
 end
 
--- Camera position (look at `center`) in the same space as `center`.
+local function dot(a: Vec3, b: Vec3): number
+	return a.x * b.x + a.y * b.y + a.z * b.z
+end
+
+local function cross(a: Vec3, b: Vec3): Vec3
+	return { x = a.y * b.z - a.z * b.y, y = a.z * b.x - a.x * b.z, z = a.x * b.y - a.y * b.x }
+end
+
+local function unit(a: Vec3): Vec3
+	local m = math.sqrt(dot(a, a))
+	if m < 1e-9 then
+		return { x = 1, y = 0, z = 0 }
+	end
+	return { x = a.x / m, y = a.y / m, z = a.z / m }
+end
+
+-- Where the camera aims: the box center, moved up/down by `lift` x height.
+function ThumbnailMath.target(center: Vec3, size: Vec3, preset: Preset): Vec3
+	return { x = center.x, y = center.y + (preset.lift or 0) * size.y, z = center.z }
+end
+
+--[[
+	Tight framing: the distance at which the box (seen from this direction, aimed at `target`)
+	fills `fill` of a square picture. Every corner is projected onto the camera's right/up axes;
+	a corner nearer the camera needs more room, so each corner's depth is counted too.
+]]
+function ThumbnailMath.tightDistance(center: Vec3, size: Vec3, preset: Preset): number
+	local d = ThumbnailMath.direction(preset.yaw, preset.pitch) -- toward the camera
+	local right = unit(cross({ x = 0, y = 1, z = 0 }, d))
+	if math.abs(d.y) > 0.999 then
+		right = { x = 1, y = 0, z = 0 }
+	end
+	local up = cross(d, right)
+	local aim = ThumbnailMath.target(center, size, preset)
+	local tanHalf = math.tan(math.rad(math.clamp(preset.fov, 1, 120)) / 2) * math.clamp(preset.fill or 0.8, 0.2, 1)
+	local need = 0
+	for _, sx in { -1, 1 } do
+		for _, sy in { -1, 1 } do
+			for _, sz in { -1, 1 } do
+				local c = {
+					x = center.x + sx * size.x / 2 - aim.x,
+					y = center.y + sy * size.y / 2 - aim.y,
+					z = center.z + sz * size.z / 2 - aim.z,
+				}
+				local w = math.max(math.abs(dot(c, right)), math.abs(dot(c, up)))
+				need = math.max(need, dot(c, d) + w / tanHalf)
+			end
+		end
+	end
+	return need * math.max(preset.zoom, 0.05)
+end
+
+-- The camera's axes for a preset: d (toward the camera), right, up.
+local function axes(preset: Preset): (Vec3, Vec3, Vec3)
+	local d = ThumbnailMath.direction(preset.yaw, preset.pitch)
+	local right = unit(cross({ x = 0, y = 1, z = 0 }, d))
+	if math.abs(d.y) > 0.999 then
+		right = { x = 1, y = 0, z = 0 }
+	end
+	return d, right, cross(d, right)
+end
+
+-- Where each box corner lands in the picture (-1..1 = edge of a square picture), seen from
+-- `eye` looking at `aim`. For checking the framing.
+function ThumbnailMath.project(center: Vec3, size: Vec3, eye: Vec3, aim: Vec3, fov: number): { { u: number, v: number } }
+	local look = unit({ x = aim.x - eye.x, y = aim.y - eye.y, z = aim.z - eye.z })
+	local right = unit(cross(look, { x = 0, y = 1, z = 0 }))
+	if math.abs(look.y) > 0.999 then
+		right = { x = 1, y = 0, z = 0 }
+	end
+	local up = cross(right, look)
+	local t = math.tan(math.rad(fov) / 2)
+	local out = {}
+	for _, sx in { -1, 1 } do
+		for _, sy in { -1, 1 } do
+			for _, sz in { -1, 1 } do
+				local c = {
+					x = center.x + sx * size.x / 2 - eye.x,
+					y = center.y + sy * size.y / 2 - eye.y,
+					z = center.z + sz * size.z / 2 - eye.z,
+				}
+				local depth = dot(c, look)
+				table.insert(out, { u = dot(c, right) / (depth * t), v = dot(c, up) / (depth * t) })
+			end
+		end
+	end
+	return out
+end
+
+--[[
+	Exact framing: aim so the box is centred in the picture (seen in perspective from a 3/4 angle
+	the box's middle isn't the picture's middle), then move in until the widest corner touches
+	`fill` of the picture. `lift` then moves the hair up/down in the picture by that share of its
+	height. Returns eye, aim.
+]]
+function ThumbnailMath.frame(center: Vec3, size: Vec3, preset: Preset): (Vec3, Vec3)
+	local d, right, up = axes(preset)
+	local fill = math.clamp(preset.fill or 0.8, 0.2, 1)
+	local t = math.tan(math.rad(math.clamp(preset.fov, 1, 120)) / 2)
+	local aim = { x = center.x, y = center.y, z = center.z }
+	local dist = ThumbnailMath.tightDistance(center, size, { yaw = preset.yaw, pitch = preset.pitch, zoom = 1, fov = preset.fov, fill = fill })
+	local function eyeAt(a, r)
+		return { x = a.x + d.x * r, y = a.y + d.y * r, z = a.z + d.z * r }
+	end
+	-- centre and fill depend on each other (perspective), so settle both together
+	for _ = 1, 60 do
+		local pts = ThumbnailMath.project(center, size, eyeAt(aim, dist), aim, preset.fov)
+		local umin, umax, vmin, vmax = math.huge, -math.huge, math.huge, -math.huge
+		for _, q in pts do
+			umin, umax = math.min(umin, q.u), math.max(umax, q.u)
+			vmin, vmax = math.min(vmin, q.v), math.max(vmax, q.v)
+		end
+		local du, dv = (umin + umax) / 2, (vmin + vmax) / 2
+		local m = math.max(umax - du, vmax - dv) -- half the picture the box takes, once centred
+		if math.abs(du) < 1e-9 and math.abs(dv) < 1e-9 and math.abs(m - fill) < 1e-9 then
+			break
+		end
+		local k = dist * t
+		aim = {
+			x = aim.x + (right.x * du + up.x * dv) * k,
+			y = aim.y + (right.y * du + up.y * dv) * k,
+			z = aim.z + (right.z * du + up.z * dv) * k,
+		}
+		if m > 0 then
+			dist *= m / fill
+		end
+	end
+	-- lift: the hair sits higher (+) or lower (-) in the picture, so the camera aims the other way
+	local lift = (preset.lift or 0) * size.y
+	aim = { x = aim.x - up.x * lift, y = aim.y - up.y * lift, z = aim.z - up.z * lift }
+	return eyeAt(aim, dist * math.max(preset.zoom, 0.05)), aim
+end
+
+-- Camera position in the same space as `center` (it looks at ThumbnailMath.aim).
+-- A preset with `fill` is framed exactly on the box; an old one without it keeps the sphere fit.
 function ThumbnailMath.eye(center: Vec3, size: Vec3, preset: Preset): Vec3
+	if preset.fill then
+		return (ThumbnailMath.frame(center, size, preset))
+	end
 	local d = ThumbnailMath.direction(preset.yaw, preset.pitch)
 	local dist = ThumbnailMath.distance(size, preset.fov, preset.zoom)
 	return { x = center.x + d.x * dist, y = center.y + d.y * dist, z = center.z + d.z * dist }
+end
+
+-- Where the camera looks (pairs with ThumbnailMath.eye).
+function ThumbnailMath.aim(center: Vec3, size: Vec3, preset: Preset): Vec3
+	if preset.fill then
+		local _, a = ThumbnailMath.frame(center, size, preset)
+		return a
+	end
+	return center
 end
 
 function ThumbnailMath.normalize(p: any): Preset
@@ -67,6 +216,8 @@ function ThumbnailMath.normalize(p: any): Preset
 		pitch = num(t.pitch, 12, -89, 89),
 		zoom = num(t.zoom, 1, 0.2, 5),
 		fov = num(t.fov, 30, 5, 90),
+		fill = if t.fill == nil then nil else num(t.fill, 0.8, 0.2, 1),
+		lift = if t.lift == nil then nil else num(t.lift, 0, -0.5, 0.5),
 	}
 end
 

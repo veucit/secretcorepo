@@ -13,6 +13,15 @@ PC and answers in one line. Use `text` before `shot`; screenshots cost the most.
   studioctl fill-item "Title" [--submit] [--shot]   (or the item's id from `items`, e.g. item-3)
                                              fill that item's whole Save to Roblox form on the PC.
                                              --submit only works in Full Access (Noah turns it on).
+  studioctl pick --mesh PATH | --textures FOLDER [--files a.png,b.png]
+                                             load files into the plugin through Studio's own file
+                                             picker (only from Noah's allowed folders)
+  studioctl batch-hair --style NAME --type TYPE [--mesh PATH] [--textures FOLDER [--files ...]]
+                 [--no-pause-fit] [--pause-thumb] [--then stop|fill|stop-at-confirm|submit] [--limit N]
+                                             one hair in every color: make them all, wait for Noah to
+                                             check the fit (he clicks Continue, or you run `continue`)
+  studioctl continue                         after Noah says the fit/thumbnail is right
+  studioctl thumb-info "Title"               what an item's thumbnail looks like inside
   studioctl discard --window ID                close an upload form without uploading (Escape, Discard)
   studioctl run-all [--submit [--stop-at-confirm]] [--limit N]
                                              fill-item every Ready item in turn; one JSON line each
@@ -57,6 +66,7 @@ Exit code 0 = ok, 2 = refused by the safety rules (read the message), 1 = other 
 import argparse
 import base64
 import json
+import ntpath
 import os
 import sys
 import time
@@ -213,6 +223,70 @@ def _wait_for_noah(url, key, dialog, limit):
     return "timeout", ""
 
 
+def pick(url, key, mesh, textures, files):
+    if mesh:
+        folder, name = ntpath.split(mesh)  # a Windows path (Noah's PC), whatever this runs on
+        body = {"kind": "mesh", "folder": folder, "files": [name]}
+    else:
+        names = [f.strip() for f in (files or "").split(",") if f.strip()]
+        body = {"kind": "textures", "folder": textures, "files": names, "all": not names}
+    return post(url, key, "/pick", body, timeout=LONG_TIMEOUT)
+
+
+def _line(event, t0, **kw):
+    print(json.dumps({"event": event, "t": round(time.time() - t0, 1), **kw}, ensure_ascii=False))
+    sys.stdout.flush()
+
+
+def batch_hair(conf, url, key, a):
+    """One hair, every color: load the files, make everything, wait at the fit (and thumbnail)
+    pause for Noah, then hand over to run-all. One JSON line per step."""
+    t0 = time.time()
+    if a.mesh:
+        r = pick(url, key, a.mesh, None, None)
+        _line("mesh_loaded", t0, ok=r.get("ok"), files=r.get("loaded"), error=r.get("error"))
+        if not r.get("ok"):
+            return 2
+    if a.textures:
+        r = pick(url, key, None, a.textures, a.files)
+        _line("textures_loaded", t0, ok=r.get("ok"), count=len(r.get("loaded") or []), files=r.get("loaded"),
+              warning=r.get("warning"), error=r.get("error"))
+        if not r.get("ok"):
+            return 2
+    r = post(url, key, "/easy", {"op": "batch_start", "args": {"style": a.style, "hair_type": a.type,
+                                                               "pause_fit": not a.no_pause_fit, "pause_thumb": a.pause_thumb}})
+    _line("started", t0, ok=r["ok"], message=r["message"])
+    if not r["ok"]:
+        return 2
+    last, since, beat = None, time.time(), time.time()
+    while True:
+        time.sleep(2)
+        r = post(url, key, "/easy", {"op": "batch_status"})
+        e = r.get("easy") or {}
+        stage = e.get("stage")
+        if stage != last:
+            _line(stage or "unknown", t0, message=e.get("message"), made=e.get("made"))
+            last, since, beat = stage, time.time(), time.time()
+        if stage == "done":
+            break
+        if stage in ("error", "idle", None):
+            print("STOPPED: " + str(e.get("message")))
+            return 2
+        if stage and stage.startswith("awaiting"):
+            if time.time() - since > a.wait:
+                print(f"STOPPED: still waiting for Noah after {int(a.wait)} s ({stage}). Run `studioctl continue` "
+                      "when he says it's right, or batch-hair again.")
+                return 2
+            if time.time() - beat > 60:
+                _line("still_waiting", t0, stage=stage, waited_s=int(time.time() - since))
+                beat = time.time()
+    if a.then == "stop":
+        return 0
+    a2 = argparse.Namespace(submit=a.then in ("submit", "stop-at-confirm"), stop_at_confirm=a.then == "stop-at-confirm",
+                            limit=a.limit, wait_each=900)
+    return run_all(conf, url, key, a2)
+
+
 def run_all(conf, url, key, a):
     """fill-item for every Ready item, one after the other. Prints one JSON line per item (with
     each step's time in seconds) and stops at the first problem."""
@@ -307,6 +381,26 @@ def main(argv=None):
     p.add_argument("--stop-at-confirm", action="store_true",
                    help="with --submit: click the fee button, then stop at Roblox's 'Pay & Submit' question for Noah")
     p.add_argument("--shot", action="store_true", help="also take one screenshot at the end")
+    p = sub.add_parser("pick")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--mesh", metavar="PATH", help="one .obj/.fbx file (full path)")
+    g.add_argument("--textures", metavar="FOLDER", help="a folder of .png/.jpg files")
+    p.add_argument("--files", help="with --textures: comma-separated file names (default: every PNG/JPG there)")
+    p = sub.add_parser("batch-hair")
+    p.add_argument("--style", required=True)
+    p.add_argument("--type", required=True, help="hair type, e.g. Wolfcut, ShortMessy, LongWavy, Pigtails, Bun")
+    p.add_argument("--mesh", metavar="PATH", help="load this .obj/.fbx first")
+    p.add_argument("--textures", metavar="FOLDER", help="load the textures in this folder first")
+    p.add_argument("--files", help="with --textures: comma-separated file names")
+    p.add_argument("--no-pause-fit", action="store_true", help="don't wait for Noah to check the fit")
+    p.add_argument("--pause-thumb", action="store_true", help="wait for Noah to check the thumbnail")
+    p.add_argument("--wait", type=float, default=3600, help="seconds to wait at a pause (default 3600)")
+    p.add_argument("--then", choices=["stop", "fill", "stop-at-confirm", "submit"], default="stop",
+                   help="after the colors are made: stop (default), fill each upload form, or submit (Full Access only)")
+    p.add_argument("--limit", type=int)
+    sub.add_parser("continue")
+    p = sub.add_parser("thumb-info")
+    p.add_argument("title", help="item title or id")
     p = sub.add_parser("discard")
     p.add_argument("--window", type=int, help="the upload window (fill-item's \"dialog\")")
     p = sub.add_parser("run-all")
@@ -513,6 +607,23 @@ def main(argv=None):
                     _, _, img = call(url, key, "GET", f"/screenshot?window={wid}&format=jpeg")
                     save_shot(conf, {"screenshot": {"window": wid, "title": "", "scale": 0.0,
                                                     "jpeg_base64": base64.b64encode(img).decode()}})
+            if not r["ok"]:
+                return 2
+        elif a.cmd == "pick":
+            r = pick(url, key, a.mesh, a.textures, a.files)
+            print(json.dumps(r, ensure_ascii=False))
+            if not r.get("ok"):
+                return 2
+        elif a.cmd == "batch-hair":
+            return batch_hair(conf, url, key, a)
+        elif a.cmd == "continue":
+            r = post(url, key, "/easy", {"op": "continue"})
+            print(("OK: " if r["ok"] else "NOT NOW: ") + str(r["message"]))
+            if not r["ok"]:
+                return 2
+        elif a.cmd == "thumb-info":
+            r = post(url, key, "/thumb-info", {"title": a.title})
+            print(r["message"])
             if not r["ok"]:
                 return 2
         elif a.cmd == "discard":

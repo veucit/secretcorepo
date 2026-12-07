@@ -722,6 +722,64 @@ class WindowsDriver:
         except Exception:  # noqa: BLE001
             return None
 
+    # Windows' own Open dialog (Studio's file picker) ---------------------------------------
+    def is_file_dialog(self, hwnd):
+        try:
+            return win32gui.GetClassName(int(hwnd)) == "#32770"
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _dialog_parts(self, hwnd):
+        dlg = self.desk.window(handle=int(hwnd))
+        box = None
+        for e in dlg.descendants(control_type="Edit"):
+            aid = e.element_info.automation_id or ""
+            name = (e.element_info.name or "").lower()
+            if aid == "1148" or name.startswith("file name"):
+                box = e
+                break
+        opener = None
+        for b in dlg.descendants(control_type="Button"):
+            if (b.element_info.automation_id or "") == "1":
+                opener = b
+                break
+        cancel = None
+        for b in dlg.descendants(control_type="Button"):
+            if (b.element_info.automation_id or "") == "2":
+                cancel = b
+                break
+        return box, opener, cancel
+
+    def file_dialog_submit(self, hwnd, text):
+        """Type into the dialog's "File name" box and press its Open button (never Enter). A folder
+        path makes it go to that folder; quoted names pick those files there."""
+        try:
+            box, opener, _ = self._dialog_parts(hwnd)
+            if not box or not opener:
+                return False
+            try:
+                box.iface_value.SetValue(text)
+            except Exception:  # noqa: BLE001
+                box.set_edit_text(text)
+            time.sleep(0.2)
+            try:
+                opener.iface_invoke.Invoke()
+            except Exception:  # noqa: BLE001
+                opener.click_input()
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def file_dialog_cancel(self, hwnd):
+        try:
+            _, _, cancel = self._dialog_parts(hwnd)
+            if cancel:
+                cancel.iface_invoke.Invoke()
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
     def ocr_spot(self, rect):
         """A small strip around a click spot (the safety check in Studio-drawn pop-ups)."""
         return self.ocr(rect)

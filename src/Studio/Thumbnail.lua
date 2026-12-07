@@ -46,7 +46,7 @@ function Thumbnail.cameraWorldCFrame(accessory: Accessory, attachmentName: strin
 	local p = ThumbnailMath.normalize(preset)
 	local center = Bounds.center(box)
 	local eye = ThumbnailMath.eye(center, Bounds.size(box), p)
-	local centerW = attWorld * Util.toVector3(center)
+	local centerW = attWorld * Util.toVector3(ThumbnailMath.aim(center, Bounds.size(box), p))
 	local eyeW = attWorld * Util.toVector3(eye)
 	return CFrame.lookAt(eyeW, centerW, attWorld.UpVector)
 end

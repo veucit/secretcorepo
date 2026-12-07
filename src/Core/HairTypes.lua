@@ -26,16 +26,19 @@ local HairTypes = {}
 type Vec3 = { x: number, y: number, z: number }
 type Box = { min: Vec3, max: Vec3 }
 
-export type Preset = { key: string, label: string, width: number, topAbove: number, back: number }
+-- camera: how its thumbnail is framed (fill = share of the picture, lift = aim up/down by this
+-- share of the height). Long hair is aimed a little low; buns/pigtails get more room.
+export type Camera = { fill: number, lift: number }
+export type Preset = { key: string, label: string, width: number, topAbove: number, back: number, camera: Camera? }
 export type Tweak = { scale: number, offset: { x: number, y: number, z: number } }
 
 HairTypes.Presets = {
 	{ key = "None", label = "None (just fit bounds)", width = 0, topAbove = 0, back = 0 },
-	{ key = "ShortMessy", label = "Short messy", width = 1.55, topAbove = 0.30, back = 0.08 },
-	{ key = "Wolfcut", label = "Wolfcut", width = 1.75, topAbove = 0.38, back = 0.18 },
-	{ key = "LongWavy", label = "Long wavy", width = 1.95, topAbove = 0.35, back = 0.32 },
-	{ key = "Pigtails", label = "Pigtails", width = 2.70, topAbove = 0.35, back = 0.12 },
-	{ key = "Bun", label = "Bun", width = 1.50, topAbove = 0.90, back = 0.22 },
+	{ key = "ShortMessy", label = "Short messy", width = 1.55, topAbove = 0.30, back = 0.08, camera = { fill = 0.82, lift = 0.02 } },
+	{ key = "Wolfcut", label = "Wolfcut", width = 1.75, topAbove = 0.38, back = 0.18, camera = { fill = 0.8, lift = 0 } },
+	{ key = "LongWavy", label = "Long wavy", width = 1.95, topAbove = 0.35, back = 0.32, camera = { fill = 0.78, lift = -0.06 } },
+	{ key = "Pigtails", label = "Pigtails", width = 2.70, topAbove = 0.35, back = 0.12, camera = { fill = 0.74, lift = 0 } },
+	{ key = "Bun", label = "Bun", width = 1.50, topAbove = 0.90, back = 0.22, camera = { fill = 0.75, lift = 0.03 } },
 } :: { Preset }
 
 function HairTypes.get(key: string): Preset?
@@ -45,6 +48,19 @@ function HairTypes.get(key: string): Preset?
 		end
 	end
 	return nil
+end
+
+-- The thumbnail preset with this hair type's framing (a "Custom" preset you set by hand is kept).
+function HairTypes.camera(key: string, base: any): any
+	local p = HairTypes.get(key)
+	local out = table.clone(base or {})
+	if p and p.camera and out.name ~= "Custom" then
+		out.fill = p.camera.fill
+		out.lift = p.camera.lift
+	elseif out.fill == nil then
+		out.fill = 0.8
+	end
+	return out
 end
 
 HairTypes.CLASSIC_HAIR_WIDTH = 3 -- Classic hair box width; scale factor = box width / this

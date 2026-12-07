@@ -59,6 +59,29 @@ For each item:
      on the words in the result (or in a `shot`), `type "..."`, and `select "Label" "Option"`. Check
      each step with `text` or a `shot`.
 
+## One hair in every color (batch-hair)
+
+When Noah gives you one hair mesh and several color textures (in his Downloads folder):
+
+```
+./studioctl.exe batch-hair --style "Bob" --type ShortMessy --mesh "C:\Users\...\Downloads\bob\bob.obj" --textures "C:\Users\...\Downloads\bob"
+```
+
+- It loads the files through Studio's own file picker (only from the folders Noah allowed, by
+  default Downloads), makes the hair and every color (named "Bob Hair (Pink Pastel)" from
+  `bob_pink_pastel.png`), puts it on the dummy, then **waits for Noah to check the fit**. Tell
+  Noah: "The fit is on the dummy - adjust it if you like, then click Continue in the plugin (or
+  tell me)". If he tells you instead, run `./studioctl.exe continue`.
+- Hair types: ShortMessy, Wolfcut, LongWavy, Pigtails, Bun.
+- `--pause-thumb` also waits at the thumbnail: Noah can make one with Roblox's UGC Custom
+  Thumbnail Tool and Continue; every color then gets that exact thumbnail.
+- `--then fill` goes on with run-all (fill each form, Noah pays); `--then submit` only in Full
+  Access with a budget, and only when Noah says so for this run.
+- One JSON line per step, with times. It runs a long time: give it a 600000 ms timeout and run it
+  again (or `continue`) if it stops at a pause.
+- `pick --textures FOLDER [--files a.png,b.png]` and `pick --mesh PATH` load files on their own.
+- `thumb-info "Title"` shows what an item's thumbnail is made of.
+
 ## When something unexpected happens
 
 First run `./studioctl.exe text`. It lists every label, field, error and button in the window,

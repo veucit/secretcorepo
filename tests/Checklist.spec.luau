@@ -131,6 +131,46 @@ return function(t)
 			local d2 = ThumbnailMath.distance({ x = 1, y = 1, z = 1 }, 30, 1.5)
 			expect(d2 / d1).to.be.near(1.5, 1e-9)
 		end)
+		it("tight framing: the hair fills the picture, whatever its size", function()
+			local p = { yaw = 28, pitch = 10, zoom = 1, fov = 32, fill = 0.8 }
+			local c = { x = 0, y = 0, z = 0 }
+			local d1 = ThumbnailMath.tightDistance(c, { x = 2, y = 2, z = 2 }, p)
+			local d2 = ThumbnailMath.tightDistance(c, { x = 4, y = 4, z = 4 }, p)
+			expect(d2 / d1).to.be.near(2, 1e-9)
+			-- straight on, a 2x2 face at 80% of a 32 degree picture
+			local front = ThumbnailMath.tightDistance(c, { x = 2, y = 2, z = 0 }, { yaw = 0, pitch = 0, zoom = 1, fov = 32, fill = 0.8 })
+			expect(front).to.be.near(1 / (math.tan(math.rad(16)) * 0.8), 1e-6)
+		end)
+		it("frames exactly: centred, the widest corner at the fill line", function()
+			for _, case in {
+				{ c = { x = 0, y = 0, z = 0 }, s = { x = 2, y = 2, z = 2 }, yaw = 28, pitch = 10 },
+				{ c = { x = 0.3, y = 1.2, z = 0.4 }, s = { x = 2.1, y = 3.4, z = 1.9 }, yaw = 28, pitch = 10 },
+				{ c = { x = 0, y = 0.5, z = 0.2 }, s = { x = 2.7, y = 1.5, z = 1.8 }, yaw = 0, pitch = 5 },
+				{ c = { x = 0, y = 0, z = 0 }, s = { x = 1.6, y = 1.2, z = 1.7 }, yaw = 150, pitch = 12 },
+			} do
+				local p = { yaw = case.yaw, pitch = case.pitch, zoom = 1, fov = 32, fill = 0.8 }
+				local eye, aim = ThumbnailMath.frame(case.c, case.s, p)
+				local umin, umax, vmin, vmax, m = math.huge, -math.huge, math.huge, -math.huge, 0
+				for _, q in ThumbnailMath.project(case.c, case.s, eye, aim, 32) do
+					umin, umax = math.min(umin, q.u), math.max(umax, q.u)
+					vmin, vmax = math.min(vmin, q.v), math.max(vmax, q.v)
+					m = math.max(m, math.abs(q.u), math.abs(q.v))
+				end
+				expect((umin + umax) / 2).to.be.near(0, 1e-4)
+				expect((vmin + vmax) / 2).to.be.near(0, 1e-4)
+				expect(m).to.be.near(0.8, 1e-3)
+			end
+		end)
+		it("lift moves the hair up or down in the picture", function()
+			local c, sz = { x = 0, y = 0, z = 0 }, { x = 2, y = 4, z = 2 }
+			local p = { yaw = 0, pitch = 0, zoom = 1, fov = 32, fill = 0.8, lift = -0.06 }
+			local eye, aim = ThumbnailMath.frame(c, sz, p)
+			local vmin, vmax = math.huge, -math.huge
+			for _, q in ThumbnailMath.project(c, sz, eye, aim, 32) do
+				vmin, vmax = math.min(vmin, q.v), math.max(vmax, q.v)
+			end
+			expect((vmin + vmax) / 2 < 0).to.equal(true) -- lower in the picture
+		end)
 		it("direction is a unit vector", function()
 			local d = ThumbnailMath.direction(37, 22)
 			expect(math.sqrt(d.x ^ 2 + d.y ^ 2 + d.z ^ 2)).to.be.near(1, 1e-9)

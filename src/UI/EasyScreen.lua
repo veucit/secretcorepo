@@ -19,6 +19,8 @@ local AccessoryBuilder = require(Root.Studio.AccessoryBuilder)
 local FileImport = require(Root.Studio.FileImport)
 local EasyMode = require(Root.Studio.EasyMode)
 local HelperExport = require(Root.Studio.HelperExport)
+local Fitter = require(Root.Studio.Fitter)
+local Thumbnail = require(Root.Studio.Thumbnail)
 local Theme = require(script.Parent.Theme)
 local C = require(script.Parent.Components)
 
@@ -380,6 +382,31 @@ function EasyScreen.build(app, page)
 		app:status("Dummy shown. Press F in the 3D view to zoom to it.", "pass")
 	end, { big = true, tooltip = "Puts the hair on a test character next to the bounds box (green = OK)." })
 	local step = 0.05
+	local angle = 5
+	local stepRow = C.grid(tweakSec, 5, 26)
+	local stepButtons = {}
+	local function markSteps()
+		for k, b in stepButtons do
+			b.Text = (if k == step or k == angle then "● " else "") .. b:GetAttribute("label")
+		end
+	end
+	for _, st in { { 0.01, "0.01 stud" }, { 0.05, "0.05 stud" }, { 0.1, "0.1 stud" } } do
+		local b = C.button(stepRow, st[2], function()
+			step = st[1]
+			markSteps()
+		end, { tooltip = "How far Up/Down/Forward/Back move the hair." })
+		b:SetAttribute("label", st[2])
+		stepButtons[st[1]] = b
+	end
+	for _, an in { { 1, "1°" }, { 5, "5°" } } do
+		local b = C.button(stepRow, an[2], function()
+			angle = an[1]
+			markSteps()
+		end, { tooltip = "How far the tilt/turn buttons rotate the hair." })
+		b:SetAttribute("label", an[2])
+		stepButtons[an[1]] = b
+	end
+	markSteps()
 	local moves = C.grid(tweakSec, 4, 30)
 	for _, m in {
 		{ "Up", Vector3.new(0, 1, 0), "Move the hair up a little" },
@@ -397,6 +424,32 @@ function EasyScreen.build(app, page)
 			end)
 			afterTweak()
 		end, { tooltip = m[3] .. " (all colors move together)." })
+	end
+	local turns = C.grid(tweakSec, 4, 30)
+	for _, t in {
+		{ "Tilt forward", function(a)
+			return CFrame.Angles(math.rad(-a), 0, 0)
+		end },
+		{ "Tilt back", function(a)
+			return CFrame.Angles(math.rad(a), 0, 0)
+		end },
+		{ "Turn left", function(a)
+			return CFrame.Angles(0, math.rad(a), 0)
+		end },
+		{ "Turn right", function(a)
+			return CFrame.Angles(0, math.rad(-a), 0)
+		end },
+	} do
+		C.button(turns, t[1], function()
+			if not app:master() then
+				app:status("Click Make everything first.", "warn")
+				return
+			end
+			Util.record(t[1], function()
+				EasyMode.tweak(s, "rotate", t[2](angle))
+			end)
+			afterTweak()
+		end, { tooltip = t[1] .. " by the chosen angle (all colors together)." })
 	end
 	local sizes = C.grid(tweakSec, 3, 30)
 	for _, z in { { "Bigger", 1.03 }, { "Smaller", 0.97 } } do
@@ -424,6 +477,308 @@ function EasyScreen.build(app, page)
 			app:status(`Remembered - the next {last.hairType} hair starts from this fit.`, "pass")
 		end
 	end, { primary = true, tooltip = "Next time you make this hair type, it starts from your adjustment." })
+
+	-- Hands-free run (the AI starts it; Noah only checks the fit) -----------------------------------
+	local batchSec = C.section(page, "AI run")
+	local batchLabel = C.label(batchSec, "Not running. The AI can start one (studioctl batch-hair).", { dim = true, small = true })
+	local continueBtn = C.button(batchSec, "Continue", function()
+		local ok, msg = screen.batchOp("continue", {})
+		app:status(msg, if ok then "pass" else "warn")
+	end, { primary = true, big = true, tooltip = "The fit (or thumbnail) looks right: make every color match it and carry on." })
+	continueBtn.Visible = false
+	local batch = {
+		stage = "idle",
+		message = "",
+		pauseFit = true,
+		pauseThumb = false,
+		made = 0,
+		picker = nil :: any,
+		autoThumbs = setmetatable({}, { __mode = "k" }),
+	}
+	local function setStage(stage: string, message: string)
+		batch.stage = stage
+		batch.message = message
+		batchLabel.Text = message
+		Theme.bind(batchLabel, { TextColor3 = if stage == "error" then "Fail" elseif stage:sub(1, 8) == "awaiting" then "Warn" else "DimmedText" })
+		continueBtn.Visible = stage == "awaiting_fit" or stage == "awaiting_thumb"
+	end
+
+	function screen.batchInfo()
+		local tex = {}
+		for _, t in state.textures do
+			table.insert(tex, { color = t.color, file = t.file.Name })
+		end
+		return {
+			stage = batch.stage,
+			message = batch.message,
+			style = state.style,
+			hair_type = state.hairType,
+			mesh = if state.mesh then state.mesh.name else nil,
+			textures = tex,
+			made = batch.made,
+			pause_fit = batch.pauseFit,
+			pause_thumb = batch.pauseThumb,
+			picker = batch.picker,
+		}
+	end
+
+	local function thumbPreset()
+		return HairTypes.camera(state.hairType, s.thumbnail)
+	end
+
+	local function colorItems()
+		local out = {}
+		for _, e in EasyMode.items(s.style) do
+			if Store.getMeta(e.wrapper, "Uploaded") ~= true then
+				table.insert(out, e.accessory)
+			end
+		end
+		return out
+	end
+
+	-- the hair on the dummy was moved/resized with Studio's own tools (not where the master says)?
+	local function dummyMoved(master: Accessory): boolean
+		local clone = Preview.getPreviewItem()
+		local rig = Preview.getRig()
+		if not clone or not rig then
+			return false
+		end
+		local fs = app:fitSettings()
+		local bodyAtt = Preview.findBodyAttachment(rig, fs.attachment)
+		local ch, mh = Util.findHandle(clone), Util.findHandle(master)
+		local att = Fitter.getHandleAttachment(master, fs.attachment)
+		if not bodyAtt or not ch or not mh or not att then
+			return false
+		end
+		local expected = bodyAtt.WorldCFrame * att.CFrame:Inverse()
+		local moved = (ch.Position - expected.Position).Magnitude > 1e-3
+		local turned = ch.CFrame.LookVector:Dot(expected.LookVector) < 0.99999 or ch.CFrame.UpVector:Dot(expected.UpVector) < 0.99999
+		local resized = math.abs(ch.Size.X - mh.Size.X) > 1e-4
+		return moved or turned or resized
+	end
+
+	local function applyThumbs(): number
+		local preset = thumbPreset()
+		local n = 0
+		for _, acc in colorItems() do
+			if Thumbnail.apply(acc, s.attachment, preset) then
+				batch.autoThumbs[acc] = acc:FindFirstChild(Thumbnail.CONFIG_NAME)
+				n += 1
+			end
+		end
+		return n
+	end
+
+	local function finish(extra: string?)
+		Thumbnail.restoreViewport()
+		results = EasyMode.check(s, app:limits())
+		screen.renderResults()
+		local ready = 0
+		for _, r in results do
+			if not Plain.hasFail(r.problems) then
+				ready += 1
+			end
+		end
+		setStage("done", `Done: {ready} of {#results} colors ready to upload.` .. (if extra then " " .. extra else ""))
+	end
+
+	local function afterThumb()
+		local items = colorItems()
+		-- a thumbnail Noah made with Roblox's UGC Custom Thumbnail Tool (not ours) wins: copy it to all
+		local ref = nil
+		local sel = Selection:Get()[1]
+		local candidates = {}
+		if sel and sel:IsA("Accessory") then
+			table.insert(candidates, sel)
+		end
+		for _, acc in items do
+			table.insert(candidates, acc)
+		end
+		for _, acc in candidates do
+			local cfg = acc:FindFirstChild(Thumbnail.CONFIG_NAME)
+			if cfg and batch.autoThumbs[acc] ~= cfg and table.find(items, acc) then
+				ref = acc
+				break
+			end
+		end
+		local extra = nil
+		if ref then
+			local n, errs = 0, {}
+			Util.record("Copy thumbnail to all colors", function()
+				n, errs = Thumbnail.copyFrom(ref, items)
+			end)
+			extra = `Used your thumbnail from {ref.Name} for {n} other color(s).` .. (if #errs > 0 then " " .. table.concat(errs, "; ") else "")
+		end
+		finish(extra)
+	end
+
+	local function afterFit()
+		setStage("fitting", "Making every color match the fit…")
+		local master = app:master()
+		if not master then
+			setStage("error", "The master hair is gone. Click Make everything again.")
+			return
+		end
+		local note = nil
+		Util.record("Use this fit for every color", function()
+			if dummyMoved(master) then
+				local ok, err = Preview.applyPlacement(master, app:fitSettings())
+				note = if ok then "Used the hair's position on the dummy." else err
+			end
+			local fit = Fitter.readFit(master, s.attachment)
+			for _, acc in colorItems() do
+				Fitter.applyFit(acc, s.attachment, fit)
+			end
+			applyThumbs()
+		end)
+		results = EasyMode.check(s, app:limits())
+		screen.renderResults()
+		if batch.pauseThumb then
+			local items = colorItems()
+			if items[1] then
+				Selection:Set({ items[1] })
+				Thumbnail.previewInViewport(items[1], thumbPreset())
+			end
+			setStage(
+				"awaiting_thumb",
+				"Check the thumbnail (the 3D view shows it). To change it, use Roblox's UGC Custom Thumbnail Tool on "
+					.. (if items[1] then items[1].Name else "one color")
+					.. ", then click Continue: every color gets the same thumbnail."
+			)
+			return
+		end
+		finish(note)
+	end
+
+	local function runBatch()
+		setStage("making", "Making the hair and every color…")
+		local ok = screen.makeEverything()
+		if not ok then
+			setStage("error", "Make everything stopped: " .. (notesLabel.Text ~= "" and notesLabel.Text or "see the status line."))
+			return
+		end
+		batch.made = #results
+		if batch.pauseFit then
+			local master = app:master()
+			local rig = Preview.ensureRig(s.bodyScale)
+			if master and rig then
+				Preview.show(master, app:fitSettings())
+				local item = Preview.getPreviewItem()
+				Selection:Set({ item or rig })
+			end
+			setStage(
+				"awaiting_fit",
+				`Made {#results} color(s). Check the fit on the dummy (press F in the 3D view to zoom). Adjust it with the buttons below or move/rotate/scale the hair on the dummy with Studio's tools, then click Continue.`
+			)
+			return
+		end
+		afterFit()
+	end
+
+	function screen.batchOp(op: string, args): (boolean, string, any)
+		args = if type(args) == "table" then args else {}
+		if op == "batch_status" then
+			return true, batch.stage .. ": " .. batch.message, nil
+		elseif op == "pick_mesh" or op == "pick_textures" then
+			if batch.picker and batch.picker.state == "open" then
+				return false, "A file picker is already open in Studio.", nil
+			end
+			batch.picker = { kind = if op == "pick_mesh" then "mesh" else "textures", state = "open", files = {} }
+			local picker = batch.picker
+			task.spawn(function()
+				local files, err
+				if op == "pick_mesh" then
+					local f
+					f, err = FileImport.pickMesh()
+					files = if f then { f } else nil
+				else
+					files, err = FileImport.pickImages()
+				end
+				if err then
+					picker.state, picker.error = "error", err
+					return
+				end
+				if not files or #files == 0 then
+					picker.state = "cancelled"
+					return
+				end
+				if op == "pick_mesh" then
+					screen.setMesh({ kind = "file", file = files[1], name = files[1].Name })
+				else
+					if args.replace ~= false then
+						table.clear(state.textures)
+					end
+					for _, f in files do
+						table.insert(state.textures, { file = f, color = Plain.colorFromFile(f.Name, state.style), edited = false } :: any)
+					end
+					screen.refreshTextures()
+				end
+				for _, f in files do
+					local okSize, size = pcall(function()
+						return (f :: any).Size
+					end)
+					table.insert(picker.files, { name = f.Name, size = if okSize then size else nil })
+				end
+				picker.state = "done"
+			end)
+			return true, "The file picker is opening in Studio.", nil
+		elseif op == "batch_start" then
+			if batch.stage == "making" or batch.stage == "fitting" then
+				return false, "A run is already going.", nil
+			end
+			if type(args.style) == "string" and args.style ~= "" then
+				state.style = args.style
+				styleTyped = true
+				styleBox.Text = args.style
+				for _, tex in state.textures do
+					if not (tex :: any).edited then
+						tex.color = Plain.colorFromFile(tex.file.Name, args.style)
+					end
+				end
+				screen.refreshTextures()
+			end
+			if type(args.hair_type) == "string" and args.hair_type ~= "" then
+				local found = nil
+				for _, p in HairTypes.Presets do
+					if p.key ~= "None" and (string.lower(p.key) == string.lower(args.hair_type) or string.lower(p.label) == string.lower(args.hair_type)) then
+						found = p.key
+					end
+				end
+				if not found then
+					local names = {}
+					for _, p in HairTypes.Presets do
+						if p.key ~= "None" then
+							table.insert(names, p.key)
+						end
+					end
+					return false, "Unknown hair type " .. args.hair_type .. " (use one of: " .. table.concat(names, ", ") .. ").", nil
+				end
+				state.hairType = found
+			end
+			if not state.mesh then
+				return false, "No hair mesh yet: pick one first (studioctl pick --mesh).", nil
+			end
+			if #state.textures == 0 then
+				return false, "No textures yet: pick them first (studioctl pick --textures).", nil
+			end
+			batch.pauseFit = args.pause_fit ~= false
+			batch.pauseThumb = args.pause_thumb == true
+			batch.made = 0
+			setStage("making", "Starting…")
+			task.spawn(runBatch)
+			return true, "started", nil
+		elseif op == "continue" then
+			if batch.stage == "awaiting_fit" then
+				task.spawn(afterFit)
+				return true, "Continuing: every color gets this fit.", nil
+			elseif batch.stage == "awaiting_thumb" then
+				task.spawn(afterThumb)
+				return true, "Continuing: every color gets this thumbnail.", nil
+			end
+			return false, "Nothing is waiting (stage: " .. batch.stage .. ").", nil
+		end
+		return false, "Unknown command " .. op, nil
+	end
 
 	-- 7. Upload ---------------------------------------------------------------------------------
 	local upSec = C.section(page, "7. Upload")

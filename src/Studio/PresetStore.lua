@@ -114,4 +114,30 @@ function PresetStore:setTweak(hairType: string, tweak)
 	end)
 end
 
+-- Uploaded file -> asset ID, so Easy mode never uploads the same file twice.
+function PresetStore:uploadCache()
+	local key = Constants.SETTINGS_KEY .. "_uploads"
+	return {
+		get = function(k: string): string?
+			local ok, all = pcall(function()
+				return self.plugin:GetSetting(key)
+			end)
+			if ok and type(all) == "table" and type(all[k]) == "string" then
+				return all[k]
+			end
+			return nil
+		end,
+		set = function(k: string, v: string)
+			pcall(function()
+				local all = self.plugin:GetSetting(key)
+				if type(all) ~= "table" then
+					all = {}
+				end
+				all[k] = v
+				self.plugin:SetSetting(key, all)
+			end)
+		end,
+	}
+end
+
 return PresetStore

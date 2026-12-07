@@ -15,6 +15,7 @@ local Util = require(Root.Studio.Util)
 local Store = require(Root.Studio.Store)
 local Fitter = require(Root.Studio.Fitter)
 local Inspector = require(Root.Studio.Inspector)
+local HelperExport = require(Root.Studio.HelperExport)
 local Theme = require(script.Parent.Parent.Theme)
 local C = require(script.Parent.Parent.Components)
 
@@ -267,7 +268,8 @@ function UploadTab.build(app, page)
 		{ dim = true, small = true }
 	)
 
-	function tab.prepNext(): boolean
+	function tab.prepNext(target: TextBox?): boolean
+		local box = target or titleBox
 		local items = currentItems()
 		if #items == 0 then
 			app:status("No items yet - generate recolors first.", "warn")
@@ -294,10 +296,10 @@ function UploadTab.build(app, page)
 				Selection:Set({ e.accessory })
 				showDetails(e)
 				tab.refreshList()
-				titleBox.Text = e.accessory.Name
-				titleBox:CaptureFocus()
-				titleBox.SelectionStart = 1
-				titleBox.CursorPosition = #titleBox.Text + 1
+				box.Text = e.accessory.Name
+				box:CaptureFocus()
+				box.SelectionStart = 1
+				box.CursorPosition = #box.Text + 1
 				app:status(`Prepped {e.accessory.Name} - Ctrl+C the title, then right-click > Save to Roblox`, "pass")
 				return true
 			end
@@ -494,6 +496,46 @@ function UploadTab.build(app, page)
 		app:status("Opened ServerStorage.SecretCoUGC_Tracking (copy everything between the brackets)", "pass")
 	end)
 	csvBox = C.textbox(trackSec, { multiline = true, mono = true, height = 120, placeholder = "Name,Color,Asset ID,Price,Date,URL" })
+
+	-- Windows upload helper -----------------------------------------------------------------------
+	local helperSec = C.section(
+		page,
+		"Windows upload helper",
+		"The helper (in the helper folder next to this plugin) fills Studio's Save to Roblox form for you and stops before Submit. Copy this list, then click Load list in the helper."
+	)
+	helperSec.LayoutOrder = trackSec.LayoutOrder + 1
+	C.field(helperSec, "Upload as group", function(h)
+		return C.textbox(h, {
+			text = s.uploadGroupName,
+			onCommit = function(t)
+				if t ~= "" then
+					s.uploadGroupName = t
+					app:changed()
+				end
+			end,
+		})
+	end)
+	C.field(helperSec, "Group ID", function(h)
+		return C.textbox(h, {
+			text = tostring(s.uploadGroupId),
+			onCommit = function(t)
+				local n = tonumber(string.match(t, "%d+") or "")
+				if n then
+					s.uploadGroupId = n
+					app:changed()
+				end
+			end,
+		})
+	end)
+	local helperBox = C.textbox(helperSec, { multiline = true, mono = true, height = 80, placeholder = "Helper list (JSON) appears here, selected - press Ctrl+C" })
+	C.button(helperSec, "Copy list for the helper", function()
+		local text, count = HelperExport.json(s)
+		helperBox.Text = text
+		helperBox:CaptureFocus()
+		helperBox.SelectionStart = 1
+		helperBox.CursorPosition = #text + 1
+		app:status(`{count} item(s) in the list - press Ctrl+C now`, if count > 0 then "pass" else "warn")
+	end, { primary = true })
 
 	tab.refresh = tab.refreshList
 	tab.refreshList()

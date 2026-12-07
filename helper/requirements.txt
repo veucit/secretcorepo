@@ -1,0 +1,7 @@
+pywinauto>=0.6.8
+pyautogui>=0.9.54
+pyperclip>=1.8.2
+keyboard>=0.13.5
+psutil>=5.9
+pillow>=10.0
+opencv-python-headless>=4.8

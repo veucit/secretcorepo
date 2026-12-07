@@ -122,7 +122,7 @@ function BulkImport.describe(plan: Pairing.Result): string
 	return table.concat(lines, "\n")
 end
 
-export type RunReport = { batchId: string, styles: { string }, items: number, warnings: { string } }
+export type RunReport = { batchId: string, styles: { string }, items: number, warnings: { string }, autoFits: { [string]: any } }
 
 --[[
 	Build everything. settings = the working preset (type, scale, templates, hair type...);
@@ -132,7 +132,7 @@ export type RunReport = { batchId: string, styles: { string }, items: number, wa
 function BulkImport.run(plan: Pairing.Result, settings, limits, options): RunReport
 	local o = options or {}
 	local batchId = os.date("!%Y%m%d-%H%M%S") :: string
-	local report: RunReport = { batchId = batchId, styles = {}, items = 0, warnings = {} }
+	local report: RunReport = { batchId = batchId, styles = {}, items = 0, warnings = {}, autoFits = {} }
 	for _, w in plan.warnings do
 		table.insert(report.warnings, w)
 	end
@@ -154,7 +154,8 @@ function BulkImport.run(plan: Pairing.Result, settings, limits, options): RunRep
 		end
 		master.Parent = wrapper
 		if s.hairType and s.hairType ~= "None" then
-			local _, err = AutoFit.apply(master, fs, s.hairType, o.tweakFor and o.tweakFor(s.hairType))
+			local last, err = AutoFit.apply(master, fs, s.hairType, o.tweakFor and o.tweakFor(s.hairType))
+			report.autoFits[st.style] = last
 			if err then
 				table.insert(report.warnings, st.style .. ": " .. err)
 			end

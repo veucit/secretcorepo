@@ -52,7 +52,7 @@ function Presets.defaults(): { [string]: any }
 		thumbnail = table.clone(ThumbnailMath.BuiltIn[1]),
 		colorsText = "Black=rbxassetid://0\nBrown=rbxassetid://0",
 		-- automation
-		hairType = "None", -- Core/HairTypes key
+		hairType = "Wolfcut", -- Core/HairTypes key (Easy mode default)
 		keywordsPerItem = 4, -- rotating keywords per recolor ({Keywords})
 		recolorMode = "keepShading", -- keepShading | colorize | hueShift
 		recolorContrast = 1,
@@ -73,6 +73,9 @@ function Presets.defaults(): { [string]: any }
 		},
 		marketEnabled = false, -- optional HTTP market data (off by default)
 		dynamicHeadId = 0, -- head asset for the multi-avatar check (0 = skip)
+		-- Who the avatar items are uploaded as (for the Windows upload helper's queue)
+		uploadGroupName = "Secret Co",
+		uploadGroupId = 14116203,
 	}
 end
 
@@ -147,6 +150,8 @@ function Presets.normalize(raw: any): { [string]: any }
 	out.groupId = math.floor(numIn(r.groupId, 0, 0, 1e15))
 	out.marketEnabled = r.marketEnabled == true
 	out.dynamicHeadId = math.floor(numIn(r.dynamicHeadId, 0, 0, 1e15))
+	out.uploadGroupName = if type(r.uploadGroupName) == "string" and r.uploadGroupName ~= "" then r.uploadGroupName else d.uploadGroupName
+	out.uploadGroupId = math.floor(numIn(r.uploadGroupId, d.uploadGroupId, 0, 1e15))
 	local pr = if type(r.pricing) == "table" then r.pricing else {}
 	out.pricing = {
 		floor = numIn(pr.floor, d.pricing.floor, 0, 1e7),

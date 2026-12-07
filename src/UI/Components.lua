@@ -165,16 +165,53 @@ function C.grid(parent: Instance, columns: number, height: number?): Frame
 	return f
 end
 
-function C.button(parent: Instance, text: string, onClick: () -> (), opts: { primary: boolean?, width: number?, danger: boolean?, tooltip: string? }?): TextButton
+-- Small floating hint under a control while the mouse is over it.
+local tooltipLabel: TextLabel? = nil
+function C.attachTooltip(target: GuiObject, text: string)
+	target.MouseEnter:Connect(function()
+		local root = overlayRoot
+		if not root then
+			return
+		end
+		if tooltipLabel then
+			tooltipLabel:Destroy()
+		end
+		local rel = target.AbsolutePosition - root.AbsolutePosition
+		local l = C.new("TextLabel", {
+			Name = "Tooltip",
+			Text = text,
+			FontFace = Theme.Font,
+			TextSize = Theme.SmallText,
+			TextWrapped = true,
+			AutomaticSize = Enum.AutomaticSize.Y,
+			Size = UDim2.fromOffset(math.max(160, math.min(target.AbsoluteSize.X, 280)), 0),
+			Position = UDim2.fromOffset(rel.X, rel.Y + target.AbsoluteSize.Y + 4),
+			BorderSizePixel = 0,
+			ZIndex = 60,
+			Parent = root,
+		}, { corner(4), padding(6, 4) })
+		Theme.bind(l, { BackgroundColor3 = "Tooltip", TextColor3 = "MainText" })
+		tooltipLabel = l
+	end)
+	target.MouseLeave:Connect(function()
+		if tooltipLabel then
+			tooltipLabel:Destroy()
+			tooltipLabel = nil
+		end
+	end)
+end
+
+function C.button(parent: Instance, text: string, onClick: () -> (), opts: { primary: boolean?, width: number?, danger: boolean?, tooltip: string?, big: boolean? }?): TextButton
 	local o = opts or {}
 	local bgKey = if o.primary then "Accent" elseif o.danger then "Fail" else "Button"
 	local textKey = if o.primary or o.danger then "AccentText" else "ButtonText"
+	local height = if o.big then 44 else Theme.RowHeight
 	local b = C.new("TextButton", {
 		Text = text,
-		FontFace = Theme.FontMedium,
-		TextSize = Theme.TextSize,
+		FontFace = if o.big then Theme.FontBold else Theme.FontMedium,
+		TextSize = if o.big then Theme.TextSize + 3 else Theme.TextSize,
 		AutoButtonColor = false,
-		Size = if o.width then UDim2.new(0, o.width, 0, Theme.RowHeight) else UDim2.new(1, 0, 0, Theme.RowHeight),
+		Size = if o.width then UDim2.new(0, o.width, 0, height) else UDim2.new(1, 0, 0, height),
 		BorderSizePixel = 0,
 		Parent = parent,
 	}, { corner(4) })
@@ -194,7 +231,56 @@ function C.button(parent: Instance, text: string, onClick: () -> (), opts: { pri
 			warn("[Secret Co UGC] " .. tostring(err))
 		end
 	end)
+	if o.tooltip then
+		C.attachTooltip(b, o.tooltip)
+	end
 	return b
+end
+
+-- Progress bar with a caption. Returns { set(fraction, text), hide() }.
+function C.progress(parent: Instance)
+	local holder = C.new("Frame", {
+		Size = UDim2.new(1, 0, 0, 40),
+		BackgroundTransparency = 1,
+		Visible = false,
+		Parent = parent,
+	})
+	local track = C.new("Frame", {
+		Size = UDim2.new(1, 0, 0, 12),
+		BorderSizePixel = 0,
+		Parent = holder,
+	}, { corner(6) })
+	Theme.bind(track, { BackgroundColor3 = "InputFieldBackground" })
+	local fill = C.new("Frame", {
+		Name = "Fill",
+		Size = UDim2.new(0, 0, 1, 0),
+		BorderSizePixel = 0,
+		Parent = track,
+	}, { corner(6) })
+	Theme.bind(fill, { BackgroundColor3 = "Accent" })
+	local caption = C.new("TextLabel", {
+		Name = "Caption",
+		Text = "",
+		Position = UDim2.fromOffset(0, 16),
+		Size = UDim2.new(1, 0, 0, 20),
+		BackgroundTransparency = 1,
+		FontFace = Theme.Font,
+		TextSize = Theme.SmallText,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Parent = holder,
+	})
+	Theme.bind(caption, { TextColor3 = "SubText" })
+	local self = { frame = holder, caption = caption, fraction = 0 }
+	function self.set(f: number, text: string)
+		self.fraction = math.clamp(f, 0, 1)
+		holder.Visible = true
+		fill.Size = UDim2.new(self.fraction, 0, 1, 0)
+		caption.Text = text
+	end
+	function self.hide()
+		holder.Visible = false
+	end
+	return self
 end
 
 function C.textbox(parent: Instance, opts: { text: string?, placeholder: string?, multiline: boolean?, height: number?, mono: boolean?, onChanged: ((string) -> ())?, onCommit: ((string) -> ())?, width: number? }?): TextBox

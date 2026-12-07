@@ -25,6 +25,8 @@ local TAB_MODULES = {
 }
 
 local TAB_BAR_HEIGHT = 64 -- two rows of 30 + padding
+local HEADER_HEIGHT = 34
+local MODE_KEY = Constants.SETTINGS_KEY .. "_mode"
 
 local App = {}
 App.__index = App
@@ -38,6 +40,10 @@ function App.new(plugin: Plugin, widget: DockWidgetPluginGui)
 	self.validation = setmetatable({}, { __mode = "k" })
 	self.tabs = {}
 	self.saveQueued = false
+	local okMode, mode = pcall(function()
+		return plugin:GetSetting(MODE_KEY)
+	end)
+	self.mode = if okMode and mode == "Advanced" then "Advanced" else "Easy"
 	Theme.start()
 	self:build()
 	return self
@@ -54,12 +60,43 @@ function App:build()
 	self.root = root
 	C.setOverlayRoot(root)
 
-	-- Tab bar: 4 per row, two rows
+	-- Header: title + Easy/Advanced switch
+	local header = C.new("Frame", {
+		Size = UDim2.new(1, 0, 0, HEADER_HEIGHT),
+		BorderSizePixel = 0,
+		Parent = root,
+	})
+	Theme.bind(header, { BackgroundColor3 = "Titlebar" })
+	local title = C.new("TextLabel", {
+		Text = "Secret Co UGC",
+		Position = UDim2.fromOffset(10, 0),
+		Size = UDim2.new(1, -190, 1, 0),
+		BackgroundTransparency = 1,
+		FontFace = Theme.FontBold,
+		TextSize = Theme.TextSize + 1,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Parent = header,
+	})
+	Theme.bind(title, { TextColor3 = "MainText" })
+	self.modeButton = C.button(header, "", function()
+		self:setMode(if self.mode == "Easy" then "Advanced" else "Easy")
+	end, { width = 170, tooltip = "Advanced tools: presets, bulk import, recolor generator, bounds, export, pricing and more." })
+	self.modeButton.Position = UDim2.new(1, -176, 0, 3)
+
+	-- Advanced view: tab bar (4 per row, two rows) + pages
+	local advanced = C.new("Frame", {
+		Name = "Advanced",
+		Position = UDim2.fromOffset(0, HEADER_HEIGHT),
+		Size = UDim2.new(1, 0, 1, -HEADER_HEIGHT),
+		BackgroundTransparency = 1,
+		Parent = root,
+	})
+	self.advanced = advanced
 	local bar = C.new("Frame", {
 		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		BorderSizePixel = 0,
-		Parent = root,
+		Parent = advanced,
 	}, {
 		C.new("UIGridLayout", {
 			SortOrder = Enum.SortOrder.LayoutOrder,
@@ -74,9 +111,19 @@ function App:build()
 		Position = UDim2.fromOffset(0, TAB_BAR_HEIGHT),
 		Size = UDim2.new(1, 0, 1, -TAB_BAR_HEIGHT - 26),
 		BackgroundTransparency = 1,
-		Parent = root,
+		Parent = advanced,
 	})
 	self.content = content
+
+	-- Easy view
+	local easy = C.new("Frame", {
+		Name = "Easy",
+		Position = UDim2.fromOffset(0, HEADER_HEIGHT),
+		Size = UDim2.new(1, 0, 1, -HEADER_HEIGHT - 26),
+		BackgroundTransparency = 1,
+		Parent = root,
+	})
+	self.easyHolder = easy
 
 	local statusBar = C.new("Frame", {
 		AnchorPoint = Vector2.new(0, 1),
@@ -118,6 +165,41 @@ function App:build()
 
 	self:buildTabs()
 	self:selectTab(self.currentTab or "Setup")
+	self:setMode(self.mode)
+end
+
+function App:buildEasy()
+	C.clear(self.easyHolder)
+	for _, c in self.easyHolder:GetChildren() do
+		c:Destroy()
+	end
+	local page = C.page(self.easyHolder)
+	page.Visible = true
+	local ok, screen = pcall(function()
+		return require(script.Parent.EasyScreen).build(self, page)
+	end)
+	if not ok then
+		C.label(page, "Easy mode failed to load:\n" .. tostring(screen), { color = "Fail" })
+		screen = {}
+	end
+	self.easy = screen
+end
+
+-- "Easy" = the one-screen flow; "Advanced" = all tabs. Remembered between sessions.
+function App:setMode(mode: string)
+	self.mode = mode
+	if mode == "Easy" and not self.easy then
+		self:buildEasy()
+	end
+	self.easyHolder.Visible = mode == "Easy"
+	self.advanced.Visible = mode ~= "Easy"
+	self.modeButton.Text = if mode == "Easy" then "Advanced tools ▸" else "◂ Back to easy mode"
+	pcall(function()
+		self.plugin:SetSetting(MODE_KEY, mode)
+	end)
+	if mode == "Easy" and self.easy and self.easy.refresh then
+		task.spawn(self.easy.refresh)
+	end
 end
 
 function App:buildTabs()
@@ -171,16 +253,25 @@ function App:reload()
 	local current = self.currentTab
 	self:buildTabs()
 	self:selectTab(current or "Setup")
+	if self.easy then
+		self.easy = nil
+		if self.mode == "Easy" then
+			self:buildEasy()
+		end
+	end
 end
 
 -- Hotkey action: validate → select next Ready item → title ready to copy.
-function App:prepNext()
-	self:selectTab("Upload")
+function App:prepNext(target: TextBox?)
 	local t = self.tabs.Upload
-	if t and t.tab.prepNext then
-		return t.tab.prepNext()
+	if not (t and t.tab.prepNext) then
+		return false
 	end
-	return false
+	if self.mode == "Easy" then
+		return t.tab.prepNext(target or (self.easy and self.easy.titleBox))
+	end
+	self:selectTab("Upload")
+	return t.tab.prepNext(target)
 end
 
 function App:status(message: string, kind: string?)

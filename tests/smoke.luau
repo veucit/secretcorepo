@@ -428,6 +428,7 @@ local Players = {
 
 local assetReads = { mesh = 0, image = 0 }
 local uploads = {}
+local meshUploads = {}
 local uploadedPixels = {}
 
 -- Deterministic 32x32 texture per image ID: a base color from the ID with strand shading.
@@ -477,6 +478,9 @@ local AssetService = {
 	end,
 	CreateEditableImageAsync = function(_, content)
 		assetReads.image += 1
+		if string.find(content.Uri, "rbxtemp://fail", 1, true) then
+			error("Failed to load image")
+		end
 		local id = string.match(content.Uri, "(%d+)$") or "0"
 		local px = uploadedPixels[id] or makeTexture(id)
 		return {
@@ -502,7 +506,44 @@ local AssetService = {
 		end
 		return img
 	end,
+	CreateEditableMesh = function()
+		local em = { vertices = {}, uvs = {}, faces = {}, faceUVs = {} }
+		function em.AddVertex(_, p)
+			table.insert(em.vertices, p)
+			return #em.vertices
+		end
+		function em.AddUV(_, uv)
+			table.insert(em.uvs, uv)
+			return #em.uvs
+		end
+		function em.AddTriangle(_, a, b, c)
+			assert(em.vertices[a] and em.vertices[b] and em.vertices[c], "triangle uses existing vertices")
+			table.insert(em.faces, { a, b, c })
+			return #em.faces
+		end
+		function em.SetFaceUVs(_, f, ids)
+			assert(#ids == 3 and em.uvs[ids[1]], "3 valid UV ids per triangle")
+			em.faceUVs[f] = ids
+		end
+		function em.Destroy() end
+		return em
+	end,
+	CreateMeshPartAsync = function(_, content)
+		local id = string.match(content.Uri, "(%d+)$")
+		assert(id and meshUploads[id], "MeshPart made from an uploaded mesh")
+		local mp = Fake.new("MeshPart")
+		mp.MeshId = content.Uri
+		mp.Size = Vector3.new(2.6, 2.4, 2.5)
+		mp.MeshSize = Vector3.new(26, 24, 25)
+		return mp
+	end,
 	CreateAssetAsync = function(_, img, assetType, params)
+		if assetType == Enum.AssetType.Mesh then
+			table.insert(uploads, { params = params, mesh = img })
+			local id = tostring(100000 + #uploads)
+			meshUploads[id] = img
+			return Enum.CreateAssetResult.Success, tonumber(id)
+		end
 		assert(assetType == Enum.AssetType.Image, "uploads are Image assets")
 		assert(img.buffer ~= nil, "uploaded image has pixels")
 		table.insert(uploads, { params = params, w = img.Size.X, h = img.Size.Y })
@@ -513,6 +554,8 @@ local AssetService = {
 }
 
 local httpRequests = {}
+local pickResults = { mesh = nil, images = {} }
+local pickerCalls = {}
 local HttpService = {
 	RequestAsync = function(_, req)
 		table.insert(httpRequests, req)
@@ -524,6 +567,9 @@ local HttpService = {
 	end,
 	JSONDecode = function(_, text)
 		return serde.decode("json", text)
+	end,
+	JSONEncode = function(_, value)
+		return serde.encode("json", value)
 	end,
 }
 
@@ -537,6 +583,14 @@ rawset(game, "__services", {
 	StudioService = {
 		GetUserId = function()
 			return 4242
+		end,
+		PromptImportFileAsync = function(_, types)
+			pickerCalls.mesh = types
+			return pickResults.mesh
+		end,
+		PromptImportFilesAsync = function(_, types)
+			pickerCalls.images = types
+			return pickResults.images
 		end,
 	},
 	HttpService = HttpService,
@@ -986,7 +1040,8 @@ end
 flushDelayed()
 local working = settingsStore["SecretCoUGCSetup_v1_working"]
 local fsNow = { typeKey = "Hair", attachment = "HairAttachment", bodyScale = working.bodyScale }
-pickDropdown("None (just fit bounds)", "Wolfcut")
+pickDropdown("Wolfcut", "Bun") -- default is Wolfcut now; switch away and back
+pickDropdown("Bun", "Wolfcut")
 master = Store.getMaster("Wavy Bob")
 click("Auto-fit (type + bounds)")
 check(string.find(statusText(), "Auto-fitted as Wolfcut", 1, true) ~= nil, "auto-fit ran: " .. statusText())
@@ -1217,6 +1272,227 @@ clickPrefix("Click again to delete 'Wavy Bob'")
 check(Store.getStyleFolder("Wavy Bob", false) == nil, "style reset removes master + recolors")
 check(model.Parent == Workspace and mesh.Parent == model and mesh.TextureID == "rbxassetid://2222", "style reset leaves the original import")
 flushDelayed()
+
+print("\n[Easy mode]")
+local easyHolder = Methods.FindFirstChild(root, "Easy")
+local advancedHolder = Methods.FindFirstChild(root, "Advanced")
+check(easyHolder and easyHolder.Visible == true and advancedHolder.Visible == false, "easy mode is the default screen")
+local function inEasy(pred)
+	for _, d in Methods.GetDescendants(easyHolder) do
+		if pred(d) then
+			return d
+		end
+	end
+	return nil
+end
+local function clickEasy(text)
+	local b = inEasy(function(d)
+		return Methods.IsA(d, "TextButton") and d.Text == text
+	end)
+	assert(b, "easy button not found: " .. text)
+	local before = #warnings
+	b.Activated:Fire()
+	for i = before + 1, #warnings do
+		print("    warn: " .. warnings[i])
+	end
+end
+local function easyLabel(prefix)
+	return inEasy(function(d)
+		return Methods.IsA(d, "TextLabel") and string.sub(d.Text, 1, #prefix) == prefix
+	end)
+end
+local function fakeFile(name, bytes, tempId)
+	return {
+		Name = name,
+		GetBinaryContents = function()
+			return bytes
+		end,
+		GetTemporaryId = function()
+			if tempId == false then
+				error("no temp id")
+			end
+			return tempId or ("rbxtemp://" .. name)
+		end,
+	}
+end
+-- A small hair-like shell OBJ (cap of a sphere) with UVs and quads
+local objLines = { "# test hair", "o Wolfcut_Hair" }
+local rings, segs = 6, 12
+for r = 0, rings do
+	local phi = (r / rings) * (math.pi / 2)
+	for k = 0, segs - 1 do
+		local th = (k / segs) * math.pi * 2
+		table.insert(objLines, string.format("v %.4f %.4f %.4f", 0.13 * math.cos(th) * math.cos(phi), 0.12 * math.sin(phi), 0.125 * math.sin(th) * math.cos(phi)))
+		table.insert(objLines, string.format("vt %.4f %.4f", k / segs, r / rings))
+	end
+end
+for r = 0, rings - 1 do
+	for k = 0, segs - 1 do
+		local a = r * segs + k + 1
+		local b = r * segs + (k + 1) % segs + 1
+		local c = (r + 1) * segs + (k + 1) % segs + 1
+		local d = (r + 1) * segs + k + 1
+		table.insert(objLines, string.format("f %d/%d %d/%d %d/%d %d/%d", a, a, b, b, c, c, d, d))
+	end
+end
+local objText = table.concat(objLines, "\n")
+
+pickResults.mesh = fakeFile("wolfcut_v2.obj", objText)
+pickResults.images = {
+	fakeFile("wolfcut_black.png", "black-bytes", "rbxtemp://501"),
+	fakeFile("wolfcut_hotPink.png", "pink-bytes", "rbxtemp://502"),
+	fakeFile("Blonde.png", fs.readFile("tests/fixtures/pillow_rgba.png"), "rbxtemp://fail-blonde"),
+}
+clickEasy("Pick hair mesh")
+check(pickerCalls.mesh and table.find(pickerCalls.mesh, "obj") and table.find(pickerCalls.mesh, "fbx"), "mesh picker asks for OBJ/FBX")
+check(easyLabel("✓ wolfcut_v2.obj") ~= nil, "picked mesh shown")
+local easyStyle = inEasy(function(d)
+	return Methods.IsA(d, "TextBox") and d.PlaceholderText == "e.g. Wolfcut"
+end)
+check(easyStyle and easyStyle.Text == "Wolfcut", "style name filled from the file name")
+clickEasy("Pick textures")
+check(pickerCalls.images and table.find(pickerCalls.images, "png") and table.find(pickerCalls.images, "jpg"), "texture picker asks for PNG/JPG")
+local colorNames = {}
+for _, d in Methods.GetDescendants(easyHolder) do
+	if Methods.IsA(d, "TextBox") and (d.Text == "Black" or d.Text == "Hot Pink" or d.Text == "Blonde") then
+		colorNames[d.Text] = true
+	end
+end
+check(colorNames.Black and colorNames["Hot Pink"] and colorNames.Blonde, "color names from file names (Black, Hot Pink, Blonde)")
+
+local uploadsBefore = #uploads
+local recBefore = recordings
+clickEasy("Make everything")
+check(recordings > recBefore, "Make everything is one undo step")
+local meshUp, imgUp = 0, 0
+for i = uploadsBefore + 1, #uploads do
+	if uploads[i].mesh then
+		meshUp += 1
+	else
+		imgUp += 1
+	end
+end
+check(meshUp == 1 and imgUp == 3, "uploaded 1 mesh + 3 textures (got " .. meshUp .. "/" .. imgUp .. ")")
+local meshAsset = uploads[uploadsBefore + 1] and uploads[uploadsBefore + 1].mesh
+check(meshAsset and #meshAsset.faces == 2 * rings * segs and next(meshAsset.faceUVs) ~= nil, "OBJ quads triangulated with UVs")
+local blondeUpload
+for i = uploadsBefore + 1, #uploads do
+	if uploads[i].params.Name == "Wolfcut Blonde" then
+		blondeUpload = uploads[i]
+	end
+end
+check(blondeUpload and blondeUpload.w == 97 and blondeUpload.h == 61, "PNG decoded in-plugin when the temp ID can't be read")
+local imports = Methods.FindFirstChild(Workspace, "SecretCo UGC Imports")
+check(imports and Methods.FindFirstChild(imports, "Wolfcut") ~= nil, "OBJ imported as a MeshPart into SecretCo UGC Imports")
+local easyItems = {}
+for _, e in Store.listItems() do
+	if e.style == "Wolfcut" then
+		table.insert(easyItems, e)
+	end
+end
+check(#easyItems == 3, "3 colors made (got " .. #easyItems .. ")")
+check(Store.getMaster("Wolfcut") ~= nil, "master made")
+check(easyItems[1] and Methods.FindFirstChild(easyItems[1].accessory, "ThumbnailConfiguration") ~= nil, "thumbnails set")
+check(easyItems[1] and easyItems[1].accessory.Name == "Wolfcut Hair (Black)", "named from the saved template")
+local summary = easyLabel("All 3 colors are ready")
+check(summary ~= nil, "all colors ready after one click")
+local progressCaption = inEasy(function(d)
+	return d.Name == "Caption"
+end)
+check(progressCaption and progressCaption.Text == "Done - check the results below.", "progress bar finished")
+local working2 = settingsStore["SecretCoUGCSetup_v1_working"]
+check(Fitter.check(Store.getMaster("Wolfcut"), { typeKey = "Hair", attachment = "HairAttachment", bodyScale = working2.bodyScale }) == true, "auto-fitted inside bounds")
+
+local uploadsBefore2 = #uploads
+clickEasy("Make everything")
+check(#uploads == uploadsBefore2, "running again re-uses uploads (nothing uploaded twice)")
+easyItems = {}
+for _, e in Store.listItems() do
+	if e.style == "Wolfcut" then
+		table.insert(easyItems, e)
+	end
+end
+check(#easyItems == 3, "re-run updates in place (still 3)")
+
+-- Break things, then fix them
+local item1 = easyItems[1].accessory
+local junk = Fake.new("Script")
+junk.Parent = item1.Handle
+for _ = 1, 30 do
+	clickEasy("Bigger")
+end
+local failCard = easyLabel("✗") or inEasy(function(d)
+	return Methods.IsA(d, "TextButton") and string.sub(d.Text, 1, 3) == "✗"
+end)
+check(failCard ~= nil, "problems shown with a red ✗")
+local plainText = inEasy(function(d)
+	return Methods.IsA(d, "TextLabel") and string.find(d.Text, "Too big, or poking out", 1, true) ~= nil
+end)
+check(plainText ~= nil, "plain-English problem shown")
+local scriptText = inEasy(function(d)
+	return Methods.IsA(d, "TextLabel") and d.Text == "Has a script inside. Roblox won't accept that."
+end)
+check(scriptText ~= nil, "script problem explained")
+local fixBtn = inEasy(function(d)
+	return Methods.IsA(d, "TextButton") and string.sub(d.Text, 1, 6) == "Fix it"
+end)
+check(fixBtn ~= nil, "Fix it button offered")
+clickEasy("Fix everything I can")
+check(Methods.FindFirstChild(item1.Handle, "Script") == nil, "fix removed the script")
+check(Methods.FindFirstChild(item1, "ThumbnailConfiguration") ~= nil, "fix kept the thumbnail setup")
+check(easyLabel("All 3 colors are ready") ~= nil, "everything ready after Fix everything")
+
+-- Tweak + remember
+local masterW = Store.getMaster("Wolfcut")
+local attM = masterW.Handle.HairAttachment.CFrame
+local attI = item1.Handle.HairAttachment.CFrame
+clickEasy("Up")
+local dM = (masterW.Handle.HairAttachment.CFrame.Position - attM.Position).Magnitude
+local dI = (item1.Handle.HairAttachment.CFrame.Position - attI.Position).Magnitude
+check(dM > 0 and math.abs(dM - dI) < 1e-6, "tweak moves master and every color together")
+local tweakBefore = settingsStore["SecretCoUGCSetup_v1_tweaks"] and settingsStore["SecretCoUGCSetup_v1_tweaks"].Wolfcut
+clickEasy("Remember my tweak")
+local tweakAfter = settingsStore["SecretCoUGCSetup_v1_tweaks"].Wolfcut
+check(tweakAfter ~= nil and tweakAfter ~= tweakBefore, "Remember my tweak saved for Wolfcut")
+
+clickEasy("Preview on dummy")
+local prig = Methods.FindFirstChild(Workspace, "SecretCo UGC Preview")
+check(prig and Methods.FindFirstChild(prig, "PreviewItem") ~= nil, "preview on dummy")
+
+-- Upload step
+selection = {}
+clickEasy("Get next item ready")
+local easyTitle = inEasy(function(d)
+	return Methods.IsA(d, "TextBox") and string.find(d.PlaceholderText, "Title / helper list", 1, true) ~= nil
+end)
+local preppedE = Store.accessoryFrom(selection[1])
+check(preppedE ~= nil and easyTitle.Text == preppedE.Name and rawget(easyTitle, "__props").__focused, "Get next item ready fills the easy title box")
+check(easyHolder.Visible == true, "stays on the easy screen")
+clickEasy("Copy list for the helper")
+local q = serde.decode("json", easyTitle.Text)
+check(q.format == "secretco-upload-queue" and q.group.id == 14116203 and q.group.name == "Secret Co", "helper list has the Secret Co group")
+local notUploaded = 0
+for _, e in Store.listItems() do
+	if Store.getMeta(e.wrapper, "Uploaded") ~= true then
+		notUploaded += 1
+	end
+end
+check(#q.items == notUploaded and q.items[1].category == "Hair" and q.items[1].creator == "Secret Co", "helper list = every item not uploaded yet")
+check(#httpRequests == 1, "no web requests from Easy mode (only the earlier opt-in market fetch)")
+
+-- FBX + selected hair
+pickResults.mesh = fakeFile("bob.fbx", "fbx-bytes")
+clickEasy("Pick hair mesh")
+check(easyLabel("FBX picked") ~= nil, "FBX explained (Import 3D, then Use selected hair)")
+selection = { model }
+clickEasy("Use selected hair")
+check(easyLabel("✓ WavyBob_Import") ~= nil, "selected imported hair used")
+
+-- Mode switch
+button("Advanced tools ▸").Activated:Fire()
+check(advancedHolder.Visible == true and easyHolder.Visible == false and settingsStore["SecretCoUGCSetup_v1_mode"] == "Advanced", "Advanced tools opens the tabs (remembered)")
+button("◂ Back to easy mode").Activated:Fire()
+check(easyHolder.Visible == true and settingsStore["SecretCoUGCSetup_v1_mode"] == "Easy", "back to easy mode")
 
 print("\n[Theme + unload]")
 themeChanged:Fire()

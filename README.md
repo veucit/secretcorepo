@@ -33,6 +33,36 @@ settings, not in the file.
 
 ---
 
+## Easy mode (the default screen)
+
+The plugin opens on one simple screen. Everything else is under **Advanced tools ▸** at the top.
+
+1. **Pick hair mesh**: choose the hair's file. **OBJ** files are read by the plugin itself. Studio
+   doesn't let plugins run its FBX importer, so for **FBX** use **Home > Import 3D**, select the
+   imported hair in the Explorer and click **Use selected hair**.
+2. **Pick textures**: choose one PNG/JPG per color. The color name comes from the file name
+   (`wolfcut_dark_brown.png` → *Dark Brown*); you can retype it.
+3. **Style name** fills in from the mesh's file name; **Hair type** defaults to Wolfcut.
+4. **Make everything**: uploads the mesh and textures (once; running it again re-uses them),
+   makes the master, auto-fits it for the hair type (using your remembered tweak), makes every
+   color with names and descriptions from your saved templates, sets thumbnail cameras and checks
+   everything. A progress bar shows each step. It's one Ctrl+Z.
+5. **Results**: one card per color: a green ✓ *Ready to upload*, or a red ✗ with the problem in
+   plain words and a **Fix it** button where it can be fixed automatically (too big, extra objects
+   or scripts, wrong settings, text, thumbnail, attachment). **Fix everything I can** does them all.
+   Too many triangles or an oversized texture need a new file. The card says so.
+6. **Preview on dummy** and **Tweak fit**: Up / Down / Forward / Back / Bigger / Smaller move the
+   master and every color together; **Remember my tweak** saves it for that hair type.
+7. **Upload**: **Get next item ready** selects the next ready color and puts its title in the box,
+   selected for Ctrl+C. **Copy list for the helper** makes the list the
+   [Windows upload helper](helper/README.md) reads.
+
+First run needs no settings: Hair, HairAttachment, Classic body scale, Wolfcut, and the Secret Co
+name/description templates are the defaults. Uploads in Easy mode are real assets you own (meshes
+and textures, not avatar items) and go through moderation.
+
+---
+
 ## One-click flow
 
 1. **Import** every mesh with **Home > Import 3D**. Upload your textures as **Images** (Asset Manager
@@ -278,16 +308,19 @@ Tools (pinned in `rokit.toml`): Rojo 7.7.1, Lune 0.11.2, Selene 0.33.0.
 ```bash
 ./scripts/build.sh     # -> build/SecretCoUGCSetup.rbxmx and .rbxm
 ./scripts/test.sh      # selene lint + unit tests + end-to-end smoke test
+cd helper && python3 -m unittest discover -s tests -t .   # Windows helper logic (29 tests, any OS)
 ```
 
-- **Unit tests** (`tests/*.spec.luau`, 157 tests): the pure modules in `src/Core`, which are bounds math,
+- **Unit tests** (`tests/*.spec.luau`, 179 tests, including the PNG decoder checked against
+  Pillow, the OBJ parser, plain-English messages and the helper list): the pure modules in `src/Core`, which are bounds math,
   fitting, name templating and sanitizing, color list parsing, validation rules, checklist/export,
   presets, thumbnail camera math, **color difference (CIEDE2000 against Sharma et al.'s published test
   pairs), Lab conversion, recolor modes, color naming, palettes, the similarity guard, filename pairing,
   the description writer, hair-type placement, clipping analysis, break-even math, ID parsing/CSV and the
   market parser**. They use a small TestEZ-compatible runner (`tests/TestEZLite.luau`)
   so they run under Lune without Studio.
-- **Smoke test** (`tests/smoke.luau`, 111 checks): loads the *built* `.rbxm`, runs every module against a
+- **Smoke test** (`tests/smoke.luau`, 150 checks, including Easy mode: pick → Make everything →
+  results → Fix everything → tweak/remember → preview → next item → helper list → FBX path → mode switch): loads the *built* `.rbxm`, runs every module against a
   mocked Studio API, and clicks through the whole workflow in the real UI. The steps are import, master,
   fit, preview, recolors, thumbnail, validate, select next, mark uploaded, export, presets, legacy mode,
   hair-type auto-fit + remembered tweak, multi-avatar check, generate/preview/upload colors, similarity
@@ -370,6 +403,17 @@ Dec 2026. The pages used were `avatar/rigid-accessories/specifications.md`,
 13. **Market data:** Turn it on, Fetch, and allow the domain when Studio asks. If it says
     "unavailable (no data for Hair)", send me a sample of the JSON and I'll match its format.
 14. **Hotkey:** Bind *Prep next UGC item* and check the title box gets focus with the text selected.
+15. **Easy mode file picking:** *Pick hair mesh* with an OBJ. The mesh is uploaded with
+    `AssetService:CreateAssetAsync(EditableMesh, Enum.AssetType.Mesh)` and loaded with
+    `CreateMeshPartAsync`. Check the hair isn't mirrored or rotated (OBJ axes depend on the exporter;
+    Blender's default -Z forward / Y up matches Roblox) and how long a new mesh takes to load. The
+    plugin retries for about 20 s.
+16. **Picked textures:** reading a picked image through its `rbxtemp://` ID with
+    `CreateEditableImageAsync` isn't documented. If Studio refuses, PNGs are decoded by the plugin
+    (tested) but **JPGs can't be**, so save JPGs as PNG if you get that message. Images over
+    1024 px are scaled to 1024 because of the EditableImage limit.
+17. **Windows helper:** calibrate on your Studio version; whether Windows can "see" the Save to
+    Roblox window decides between control detection and the screenshot fallback.
 
 ## Limitations
 

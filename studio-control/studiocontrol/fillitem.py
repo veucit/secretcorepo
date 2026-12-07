@@ -15,6 +15,9 @@ names live in DEFAULT_RECIPE and can be changed in control_settings.json ("fill_
 Studio's window uses other words.
 """
 
+import re
+import time
+
 DEFAULT_RECIPE = {
     # Only the upload window's own titles: "publish"/"create" would also match Studio's Publish-a-place window.
     "dialog_titles": ["save to roblox", "asset configuration", "asset config"],
@@ -507,6 +510,56 @@ def _screen_rows(ctl, item, note):
     return rows
 
 
+def _await_dialog(ctl, r, before, skip, timeout, note, label):
+    """Wait for the upload window to open (a NEW window, not Studio's main one) and show its form.
+    Returns (window, None) or (None, (detail, message))."""
+    dlg, t = None, _Timer(ctl)
+    while dlg is None and t.elapsed() < timeout:
+        t.sleep(0.5)
+        if ctl.paused:
+            raise FillError("open", "Noah paused remote control.", detail="paused")
+        dlg = _dialog(ctl, r, before | skip)
+        if dlg is None:  # a new window with an unexpected title still counts if it has the form
+            for w in ctl.d.studio_windows():
+                if w["id"] not in before and w["id"] not in skip and not _is_main(w) and _is_form(ctl, r, w):
+                    dlg = w
+                    break
+    if dlg is None:
+        return None, ("no_window", f"no upload window opened within {timeout:g} s (Studio's windows: {', '.join(_titles(ctl))})")
+    t = _Timer(ctl)
+    while not _is_form(ctl, r, dlg) and t.elapsed() < r["form_timeout_s"]:
+        t.sleep(0.5)
+    if _blind(ctl, dlg, r):
+        note(f"opened \"{dlg['title']}\" ({label}); Windows can't see inside it, so it's read off the screen")
+        return dlg, None
+    if not _is_form(ctl, r, dlg):
+        return None, ("not_a_form", f"the window \"{dlg['title']}\" opened but has none of its usual boxes (Content Type, Asset Type, Title) "
+                                    f"after {r['form_timeout_s']} s (run `studioctl text --window {dlg['id']}` to see its labels)")
+    note(f"opened \"{dlg['title']}\" ({label})")
+    return dlg, None
+
+
+def _open_by_plugin(ctl, r, item, note):
+    """Fastest and surest: the plugin selects the item and opens Save to Roblox itself
+    (plugin:SaveSelectedToRoblox), so no right-click menus are needed. Returns the window or None."""
+    b = ctl.bridge
+    if not (b and b.connected() and item.get("id")) or r.get("plugin_open") is False:
+        return None
+    skip = _not_form_windows(ctl)
+    before = {w["id"] for w in ctl.d.studio_windows()}
+    res = b.command("open_save", item["title"], item=item["id"])
+    if not res.get("ok"):
+        note(f"the plugin couldn't open Save to Roblox ({res.get('message')}): using the Explorer menu instead")
+        return None
+    dlg, why = _await_dialog(ctl, r, before, skip, float(r.get("plugin_open_timeout_s", 15)), note, "by the plugin")
+    if dlg is None:
+        note(f"the plugin asked Studio to open Save to Roblox, but {why[1]}: using the Explorer menu instead")
+        m = _main(ctl)
+        if m is not None:
+            _close_popups(ctl, m, before)
+    return dlg
+
+
 def _open_dialog(ctl, r, item, note):
     """Open Save to Roblox for the selected item and check it really opened. Returns the window."""
     start_ids = {w["id"] for w in ctl.d.studio_windows()}
@@ -514,6 +567,9 @@ def _open_dialog(ctl, r, item, note):
     dlg = _dialog(ctl, r, skip)
     if dlg is not None and _is_form(ctl, r, dlg):
         note(f"using the open \"{dlg['title']}\" window")
+        return dlg
+    dlg = _open_by_plugin(ctl, r, item, note)
+    if dlg is not None:
         return dlg
 
     attempts = max(1, int(r.get("open_attempts") or 1))
@@ -555,35 +611,11 @@ def _open_dialog(ctl, r, item, note):
         ctl._click_screen((menu[0] + menu[2]) // 2, (menu[1] + menu[3]) // 2, "left", False, main)
         note("clicked \"Save to Roblox...\" in the right-click menu")
 
-        # c) a NEW window must appear (not the main Studio window)
-        dlg, t = None, _Timer(ctl)
-        while dlg is None and t.elapsed() < r["dialog_timeout_s"]:
-            t.sleep(0.5)
-            if ctl.paused:
-                raise FillError("open", "Noah paused remote control.", detail="paused")
-            dlg = _dialog(ctl, r, before | skip)
-            if dlg is None:  # a new window with an unexpected title still counts if it has the form
-                for w in ctl.d.studio_windows():
-                    if w["id"] not in before and w["id"] not in skip and not _is_main(w) and _is_form(ctl, r, w):
-                        dlg = w
-                        break
+        # c) a NEW window must appear (not the main Studio window), d) and be the form
+        dlg, why = _await_dialog(ctl, r, before, skip, r["dialog_timeout_s"], note, f"try {attempt}")
         if dlg is None:
-            last = ("no_window", f"I clicked \"Save to Roblox...\" but no new window opened within {r['dialog_timeout_s']} s"
-                                 f" (Studio's windows: {', '.join(_titles(ctl))})")
+            last = why
             continue
-
-        # d) and it must actually be the form (its boxes are there)
-        t = _Timer(ctl)
-        while not _is_form(ctl, r, dlg) and t.elapsed() < r["form_timeout_s"]:
-            t.sleep(0.5)
-        if _blind(ctl, dlg, r):
-            note(f"opened \"{dlg['title']}\" (try {attempt}), but Windows can't see inside it")
-            return dlg  # the fill step explains, with the screen text
-        if not _is_form(ctl, r, dlg):
-            last = ("not_a_form", f"the window \"{dlg['title']}\" opened but has none of its usual boxes (Content Type, Asset Type, Title) after {r['form_timeout_s']} s"
-                                  " (run `studioctl text --window " + str(dlg["id"]) + "` to see its labels)")
-            continue
-        note(f"opened \"{dlg['title']}\" (try {attempt})")
         return dlg
 
     m = _main(ctl)
@@ -683,7 +715,7 @@ class _Screen:
         return int(min(x, d[2] - 40)), int(_cy(lab))
 
 
-def _fill_by_screen(ctl, r, dlg, item, note, at, submit, steps):
+def _fill_by_screen(ctl, r, dlg, item, note, at, submit, steps, stop_at_confirm=False):
     """Fill the upload window by reading it off the screen (Studio draws it itself, so Windows can't
     see its boxes): Content Type, Asset Category (+ Roblox's check), Creator, Title, Description.
     Never touches the fee button or the data-sharing switch; Noah checks the form and clicks."""
@@ -727,13 +759,124 @@ def _fill_by_screen(ctl, r, dlg, item, note, at, submit, steps):
     if problems:
         raise FillError("check", "Roblox's upload window shows a problem.", detail="validation_failed", texts=problems[:10])
     if submit:
-        raise FillError("submit", "The form is filled, but on this window (which Windows can't see into) Noah clicks the "
-                                  "Robux button himself, even in Full Access.", detail="submit_by_hand", window=dlg["id"])
+        at("submit")
+        return _submit_by_screen(ctl, r, sc, item, note, steps, stop_at_confirm)
     msg = (f"\"{item['title']}\" is filled in the upload window (read off the screen). Noah: check Hair, Secret Co, "
            "the title and description, then click the Robux button yourself.")
     note(msg)
     return {"ok": True, "stage": "filled", "message": msg, "window": dlg["id"], "steps": steps,
             "ocr": _ocr_lines(ctl, dlg)}
+
+
+_DIGITS = re.compile(r"^\D{0,2}(\d{1,3}(?:[,.]\d{3})*|\d+)\D{0,2}$")
+
+
+def _fee_button(lines, dlg):
+    """The fee button at the bottom right ("80" with a Robux icon), left of Cancel on the same row."""
+    d = dlg["rect"]
+    cancel = next((rc for t, rc in lines if _is(t, "Cancel") and rc[1] > d[1] + 0.8 * (d[3] - d[1])), None)
+    for t, rc in sorted(lines, key=lambda x: -x[1][0]):
+        m = _DIGITS.match(t.strip())
+        if not m or rc[1] < d[1] + 0.8 * (d[3] - d[1]) or rc[0] < d[0] + 0.5 * (d[2] - d[0]):
+            continue
+        if cancel and (abs(_cy(rc) - _cy(cancel)) > 14 or rc[0] > cancel[0]):
+            continue
+        return rc, int(re.sub(r"[,.]", "", m.group(1)))
+    return None, None
+
+
+def _submit_by_screen(ctl, r, sc, item, note, steps, stop_at_confirm):
+    """Full Access only, within a budget Noah set: the fee button, then Roblox's question
+    "Are you sure you want to submit ...? Your Roblox account will be charged N." and Pay & Submit.
+    With stop_at_confirm, stop at that question and leave it for Noah."""
+    dlg = sc.dlg
+    if ctl.mode != "full":
+        raise FillError("submit", "Full Access isn't on. The form is filled: Noah checks it and clicks the Robux button.",
+                        detail="not_full", window=dlg["id"])
+    b = ctl.budget
+    if not (b.get("max_uploads") or b.get("max_robux")):
+        raise FillError("submit", "Full Access has no budget, so I won't pay for uploads. Noah: turn Full Access on again "
+                                  "with a limit (uploads or Robux), or click the Robux button yourself.",
+                        detail="no_budget", window=dlg["id"])
+    lines = sc.read()
+    btn, fee = _fee_button(lines, dlg)
+    if not btn:
+        raise FillError("submit", "I can't find the Robux fee button at the bottom of the upload window.", detail="no_submit",
+                        ocr=_ocr_lines(ctl, dlg))
+    before = {w["id"] for w in ctl.d.studio_windows()}
+    ctl.fee_hint = fee
+    try:
+        ctl._bring_front(dlg)
+        ctl._click_screen(int(_cx(btn)), int(_cy(btn)), "left", False, dlg, spend_as="Submit")
+    finally:
+        ctl.fee_hint = None
+    note(f"clicked the fee button ({fee} Robux)")
+    # Roblox's question, in its own small window
+    t, ask, ask_lines = _Timer(ctl), None, []
+    while t.elapsed() < 15 and ask is None:
+        t.sleep(0.5)
+        for w in _new_popups(ctl, before):
+            got = list(ctl.d.ocr(w["rect"]) or [])
+            if any(re.search(r"pay\s*(&|and)\s*submit", x.lower()) for x, _ in got):
+                ask, ask_lines = w, got
+                break
+    if ask is None:
+        raise FillError("submit", "I clicked the fee button but Roblox's \"Pay & Submit\" question didn't appear.",
+                        detail="no_confirm", ocr=_ocr_lines(ctl, dlg))
+    said = " ".join(x for x, _ in ask_lines)
+    m = re.search(r"charged\s*(?:\D{0,3})(\d[\d,.]*)", said, re.I)
+    charged = int(re.sub(r"[,.]", "", m.group(1))) if m else None
+    if charged is not None and fee is not None and charged > fee:
+        _click_text(ctl, ask, ask_lines, "Cancel")
+        raise FillError("submit", f"Roblox asks for {charged} Robux, more than the {fee} on the button. I cancelled; Noah decides.",
+                        detail="fee_changed", texts=[said[:300]])
+    if stop_at_confirm or ctl.mode != "full":
+        msg = (f"\"{item['title']}\" is ready to pay: Roblox asks \"{said[:160]}\". Noah: click Pay & Submit (or Cancel).")
+        note(msg)
+        return {"ok": True, "stage": "confirm_open", "message": msg, "window": ask["id"], "steps": steps, "spent": dict(ctl.spent)}
+    pay = next((rc for x, rc in ask_lines if re.search(r"pay\s*(&|and)\s*submit", x.lower())), None)
+    ctl.fee_hint = charged or fee
+    try:
+        ctl._bring_front(ask)
+        ctl._click_screen(int(_cx(pay)), int(_cy(pay)), "left", False, ask, spend_as="Pay & Submit")
+    finally:
+        ctl.fee_hint = None
+    note(f"clicked Pay & Submit ({charged or fee} Robux)")
+    # the result
+    t = _Timer(ctl)
+    while t.elapsed() < r["result_timeout_s"]:
+        t.sleep(1.0)
+        if ctl.paused:
+            raise FillError("submit", "Noah paused remote control during the upload. Check Studio.")
+        wins = ctl.d.studio_windows()
+        shown = []
+        for w in [x for x in wins if x["id"] not in before or x["id"] == dlg["id"]]:
+            shown += [x for x, _ in (ctl.d.ocr(w["rect"]) or [])]
+        low = " ".join(shown).lower()
+        bad = [x for x in shown if any(k in x.lower() for k in r["error_text"])]
+        if bad:
+            raise FillError("submit", "Studio showed an error after Pay & Submit.", detail="submit_error", texts=bad[:10])
+        ok = [k for k in r["success_text"] if k in low]
+        if ok:
+            if ctl.bridge and ctl.bridge.connected():
+                ctl.bridge.command("mark_uploaded", item["title"], item=item.get("id"))
+            ctl.mark_done(item["title"])
+            msg = f"\"{item['title']}\" uploaded."
+            note(msg)
+            return {"ok": True, "stage": "uploaded", "message": msg, "steps": steps, "spent": dict(ctl.spent)}
+        if not any(x["id"] == dlg["id"] for x in wins) and not _new_popups(ctl, before):
+            msg = (f"The upload window closed without a success message. \"{item['title']}\" is NOT marked uploaded: "
+                   "check Creator Hub > Creations, then run `done` (and the plugin's Mark uploaded) if it's there.")
+            note(msg)
+            return {"ok": True, "stage": "submitted_unconfirmed", "message": msg, "steps": steps, "spent": dict(ctl.spent)}
+    raise FillError("submit", f"Nothing finished after Pay & Submit ({r['result_timeout_s']} s). Look at Studio.", detail="submit_timeout")
+
+
+def _click_text(ctl, w, lines, text):
+    hit = next((rc for x, rc in lines if _is(x, text)), None)
+    if hit:
+        ctl._click_screen(int(_cx(hit)), int(_cy(hit)), "left", False, w)
+    return hit is not None
 
 
 def _radio_screen(ctl, sc, f, wants, note):
@@ -916,7 +1059,18 @@ def _set_box(ctl, dlg, labels, want):
     raise FillError("fill", f"The {labels[0]} box shows \"{(got or '')[:60]}\" instead of what I typed.")
 
 
-def run(ctl, title, submit=False):
+def run(ctl, title, submit=False, stop_at_confirm=False):
+    """Fill one item's form. The result also says how long it took ("seconds") and when each
+    step was noted ("step_times", seconds since the start, one per entry in "steps")."""
+    t0 = time.monotonic()
+    times = []
+    out = _run(ctl, title, submit, stop_at_confirm, times, t0)
+    out["seconds"] = round(time.monotonic() - t0, 1)
+    out["step_times"] = times
+    return out
+
+
+def _run(ctl, title, submit, stop_at_confirm, times, t0):
     from .server import Refused  # here, not at the top: server imports this module
 
     steps = []
@@ -924,6 +1078,7 @@ def run(ctl, title, submit=False):
 
     def note(text):
         steps.append(text)
+        times.append(round(time.monotonic() - t0, 1))
         ctl.on_event("fill-item: " + text)
 
     def at(name):
@@ -964,7 +1119,7 @@ def run(ctl, title, submit=False):
             if _blind(ctl, dlg, r) and hasattr(ctl.d, "ocr") and ctl.d.ocr(dlg["rect"]):
                 # Studio draws this window itself: Windows can't see its boxes, so fill it by reading
                 # the screen (same order, same checks)
-                return _fill_by_screen(ctl, r, dlg, item, note, at, submit, steps)
+                return _fill_by_screen(ctl, r, dlg, item, note, at, submit, steps, stop_at_confirm)
             if _blind(ctl, dlg, r):
                 raise FillError(
                     "fill",

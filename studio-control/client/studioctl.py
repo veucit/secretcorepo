@@ -13,13 +13,20 @@ PC and answers in one line. Use `text` before `shot`; screenshots cost the most.
   studioctl fill-item "Title" [--submit] [--shot]   (or the item's id from `items`, e.g. item-3)
                                              fill that item's whole Save to Roblox form on the PC.
                                              --submit only works in Full Access (Noah turns it on).
-  studioctl wait [--window ID] [--text "uploaded" --text "error" ...] [--no-change] [--timeout 60] [--shot]
+  studioctl run-all [--submit [--stop-at-confirm]] [--limit N]
+                                             fill-item every Ready item in turn; one JSON line each
+                                             (with step times). Without --submit it waits for Noah
+                                             to submit each one before starting the next.
+  studioctl wait [--window ID] [--text "uploaded" --text "error" ...] [--ocr "Validation Succeeded"]
+                 [--no-change] [--timeout 60] [--shot]
                                              wait until the window changes / a text appears / a new
                                              window opens, instead of taking screenshots over and over
   studioctl shot [--window ID] [--max-width 1000] [--png]
                                              screenshot (JPEG, 1000 px by default) -> prints the path
   studioctl click X Y [--window ID] [--right] [--double]
                                              X Y = pixels in the latest screenshot of that window
+  studioctl click --at-ocr "Save to Roblox" [--window ID] [--nth N]
+                                             read the window and click that text (no shot needed)
   studioctl scroll X Y CLICKS [--window ID]  negative CLICKS scrolls down
   studioctl type "text"   (or: studioctl type --file desc.txt)
   studioctl key tab                          allowed keys: see `status`
@@ -190,6 +197,67 @@ def post(url, key, path, body, timeout=30):
     return json.loads(call(url, key, "POST", path, body, timeout=timeout)[2])
 
 
+def _wait_for_noah(url, key, wid, limit):
+    """After a filled form (or an open Pay & Submit question): wait until Roblox says it worked.
+    Returns "uploaded", "closed" (the window went away without a success message) or "timeout"."""
+    start = time.time()
+    while time.time() - start < limit:
+        try:
+            r = post(url, key, "/wait", {"window": wid, "texts": ["success", "uploaded", "submitted"],
+                                         "ocr": ["success", "uploaded", "submitted"], "change": False,
+                                         "timeout": min(120, max(1, limit - (time.time() - start)))},
+                     timeout=LONG_TIMEOUT)
+        except Refused:  # the window is gone already
+            return "closed"
+        if r["reason"] == "text":
+            return "uploaded"
+        if r["reason"] == "window closed":
+            return "closed"
+        if r["reason"] == "paused":
+            raise Refused("Noah paused remote control.")
+    return "timeout"
+
+
+def run_all(conf, url, key, a):
+    """fill-item for every Ready item, one after the other. Prints one JSON line per item (with
+    each step's time in seconds) and stops at the first problem."""
+    items = get_json(url, key, "/items")["items"]
+    todo = [it for it in items if it.get("id") and (it.get("status") or "").lower() == "ready"
+            and not (it.get("uploaded") or it.get("done"))]
+    if a.limit:
+        todo = todo[:max(0, a.limit)]
+    print(f"{len(todo)} Ready item(s) to do" + (" (submit on)" if a.submit else " (Noah clicks the fee button for each)"))
+    sys.stdout.flush()
+    for n, it in enumerate(todo, 1):
+        r = post(url, key, "/fill-item", {"title": it["id"], "submit": a.submit, "stop_at_confirm": a.stop_at_confirm},
+                 timeout=LONG_TIMEOUT)
+        times = r.get("step_times") or []
+        line = {"n": n, "of": len(todo), "id": it["id"], "title": it.get("title"), "ok": r["ok"], "stage": r["stage"],
+                "detail": r.get("detail"), "message": r["message"], "seconds": r.get("seconds"),
+                "steps": [{"t": times[i] if i < len(times) else None, "step": st} for i, st in enumerate(r.get("steps") or [])]}
+        print(json.dumps(line, ensure_ascii=False))
+        sys.stdout.flush()
+        if not r["ok"]:
+            print(f"STOPPED at {it.get('title')}: {r['message']}")
+            return 2
+        if r["stage"] == "submitted_unconfirmed":
+            print(f"STOPPED: I submitted {it.get('title')} but didn't see Roblox confirm it. Check with Noah before going on.")
+            return 2
+        if r["stage"] in ("filled", "confirm_open") and r.get("window") is not None:
+            print(f"waiting for Noah to finish {it.get('title')} (up to {int(a.wait_each)} s)...")
+            sys.stdout.flush()
+            got = _wait_for_noah(url, key, r["window"], a.wait_each)
+            if got != "uploaded":
+                print(f"STOPPED: the upload window for {it.get('title')} " +
+                      ("closed without a success message" if got == "closed" else "is still open") +
+                      ". Check with Noah, mark it with `done` if it uploaded, then run run-all again.")
+                return 2
+            post(url, key, "/done", {"title": it.get("title")})
+            print(f"{it.get('title')}: uploaded, marked done")
+    print("all done")
+    return 0
+
+
 def pick_window(conf, url, key, given):
     if given is not None:
         return given
@@ -237,20 +305,32 @@ def main(argv=None):
     sub.add_parser("items")
     p = sub.add_parser("fill-item")
     p.add_argument("title")
-    p.add_argument("--submit", action="store_true")
+    p.add_argument("--submit", action="store_true", help="Full Access only: click the fee button and Pay & Submit")
+    p.add_argument("--stop-at-confirm", action="store_true",
+                   help="with --submit: click the fee button, then stop at Roblox's 'Pay & Submit' question for Noah")
     p.add_argument("--shot", action="store_true", help="also take one screenshot at the end")
+    p = sub.add_parser("run-all")
+    p.add_argument("--submit", action="store_true", help="Full Access only, within its budget: also pay and submit each one")
+    p.add_argument("--stop-at-confirm", action="store_true", help="with --submit: stop at each 'Pay & Submit' question for Noah")
+    p.add_argument("--limit", type=int, help="do at most this many items")
+    p.add_argument("--wait-each", type=float, default=900,
+                   help="without --submit: seconds to wait for Noah to submit each one (default 900)")
     p = sub.add_parser("wait")
     p.add_argument("--window", type=int)
     p.add_argument("--text", action="append", default=[])
+    p.add_argument("--ocr", action="append", default=[], help="wait until this text is READ off the screen "
+                   "(for words Studio draws itself, e.g. \"Validation Succeeded\")")
     p.add_argument("--no-change", action="store_true", help="don't stop just because the window changed")
     p.add_argument("--timeout", type=float, default=30)
     p.add_argument("--shot", action="store_true")
     p = sub.add_parser("click")
-    p.add_argument("x", type=float)
-    p.add_argument("y", type=float)
+    p.add_argument("x", type=float, nargs="?")
+    p.add_argument("y", type=float, nargs="?")
     p.add_argument("--window", type=int)
     p.add_argument("--right", action="store_true")
     p.add_argument("--double", action="store_true")
+    p.add_argument("--at-ocr", metavar="TEXT", help="read the window and click this text (no shot or x/y needed)")
+    p.add_argument("--nth", type=int, help="with --at-ocr: which match, if the text is on screen more than once (1 = top)")
     p = sub.add_parser("scroll")
     p.add_argument("x", type=float)
     p.add_argument("y", type=float)
@@ -314,7 +394,18 @@ def main(argv=None):
             title = json.loads(h.get("x-window-title", '""'))
             print(path)
             print(f"window {wid} \"{title}\" - click coordinates are pixels in this image (scale {h.get('x-scale')})")
+        elif a.cmd == "click" and a.at_ocr:
+            body = {"text": a.at_ocr, "button": "right" if a.right else "left", "double": a.double, "nth": a.nth}
+            wid = a.window if a.window is not None else conf.get("window")
+            if wid is not None:
+                body["window"] = wid
+            r = post(url, key, "/click-text", body)
+            conf["window"] = r.get("window", wid)
+            save_conf(conf)
+            print(f"clicked \"{r['read']}\" at {r['at'][0]},{r['at'][1]} in window {r['window']}.")
         elif a.cmd == "click":
+            if a.x is None or a.y is None:
+                raise SystemExit("click needs X Y (from your latest shot), or --at-ocr \"text\".")
             wid = pick_window(conf, url, key, a.window)
             r = post(url, key, "/click", {"window": wid, "x": a.x, "y": a.y, "button": "right" if a.right else "left", "double": a.double})
             print("clicked" + (f" \"{r['clicked']}\"" if r.get("clicked") else "") + ". Take a new shot to see the result.")
@@ -396,11 +487,14 @@ def main(argv=None):
                 for p in it.get("problems") or []:
                     print(f"    ! {p}")
         elif a.cmd == "fill-item":
-            r = post(url, key, "/fill-item", {"title": a.title, "submit": a.submit}, timeout=LONG_TIMEOUT)
-            print(("OK " if r["ok"] else "STOPPED ") + f"({r['stage']}" + (f", {r['detail']}" if r.get("detail") else "") + f"): {r['message']}")
+            r = post(url, key, "/fill-item", {"title": a.title, "submit": a.submit, "stop_at_confirm": a.stop_at_confirm},
+                     timeout=LONG_TIMEOUT)
+            print(("OK " if r["ok"] else "STOPPED ") + f"({r['stage']}" + (f", {r['detail']}" if r.get("detail") else "") + f"): {r['message']}"
+                  + (f"  [{r['seconds']} s]" if r.get("seconds") is not None else ""))
             if not r["ok"]:
-                for st in r.get("steps") or []:
-                    print("  step: " + st)
+                times = r.get("step_times") or []
+                for i, st in enumerate(r.get("steps") or []):
+                    print("  step" + (f" {times[i]:>6.1f}s" if i < len(times) else "") + ": " + st)
                 for w in r.get("windows") or []:
                     print("  studio window: " + w)
             for p in r.get("problems") or []:
@@ -421,8 +515,10 @@ def main(argv=None):
                                                     "jpeg_base64": base64.b64encode(img).decode()}})
             if not r["ok"]:
                 return 2
+        elif a.cmd == "run-all":
+            return run_all(conf, url, key, a)
         elif a.cmd == "wait":
-            body = {"texts": a.text, "change": not a.no_change, "timeout": a.timeout, "shot": a.shot}
+            body = {"texts": a.text, "ocr": a.ocr, "change": not a.no_change and not a.ocr, "timeout": a.timeout, "shot": a.shot}
             wid = a.window if a.window is not None else conf.get("window")
             if wid is not None:
                 body["window"] = wid

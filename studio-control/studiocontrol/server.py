@@ -11,6 +11,7 @@ for it, on purpose.
   GET  /text?window=ID              the window's controls/text via UI Automation
   POST /focus     {"window": ID}
   POST /click     {"window": ID, "x": .., "y": .., "button": "left"|"right", "double": false}
+  POST /click-text {"window": ID, "text": "Save to Roblox", "nth": null}   OCR the window, click that text
   POST /scroll    {"window": ID, "x": .., "y": .., "clicks": -3}
   POST /type      {"text": "...", "window": ID?}
   POST /key       {"key": "tab", "window": ID?}
@@ -91,6 +92,7 @@ class Controller:
         self.min_gap = float(s.get("min_seconds_between_actions", 0.15))
         self.max_per_minute = int(s.get("max_actions_per_minute", 180))
         self.assumed_fee = int(s.get("assumed_upload_fee_robux", 750))
+        self.fee_hint = None  # the fee fill-item read off the screen (Studio-drawn windows)
         self.state_dir = state_dir
         outer = on_event or (lambda text: None)
         self.recent_events = collections.deque(maxlen=40)
@@ -382,6 +384,8 @@ class Controller:
             return None
         now = self.clock()
         fee = P.robux_amount(self.d.popup_texts())
+        if fee is None and self.fee_hint is not None:  # read off the screen by fill-item
+            fee = self.fee_hint
         # A Submit followed by its fee confirmation is ONE upload: at most 2 follow-up clicks within
         # SAME_UPLOAD_SECONDS of the first one (the window doesn't slide, so it can't be stretched).
         new_upload = (self._upload is None or now - self._upload["at"] > SAME_UPLOAD_SECONDS
@@ -510,6 +514,60 @@ class Controller:
             name, spend = self._click_screen(sx, sy, button, double, w)
             self.on_event(f"{'double-' if double else ''}{button} click at ({x},{y}) in window {wid}" + (f" on \"{name}\"" if name else ""))
             return {"ok": True, "clicked": name, "spend": spend}
+
+    def click_text(self, wid, text, button="left", double=False, nth=None, wait=False):
+        """Read the window off the screen, find `text` and click its middle - one call instead of
+        shot + click. Exact matches win over "starts with" over "contains"; if several lines match
+        equally, it says where they are instead of guessing (pass nth to pick one, 1 = top)."""
+        if button not in ("left", "right"):
+            raise Refused("button must be left or right.", 400)
+        want = " ".join(str(text or "").lower().split())
+        if not want:
+            raise Refused("Say which text to click.", 400)
+        if not hasattr(self.d, "ocr"):
+            raise Refused("Windows OCR isn't available here, so I can't read the screen.")
+        with self._lock:
+            self._guard(wait)
+            w = self._target_window(wid)
+            self._bring_front(w)
+            self.sleep(0.2)
+            w = self._window(w["id"])
+            if self.d.foreground_id() != w["id"] and w["id"] != 0:
+                raise Refused("That Studio window isn't in front, so I can't read it.")
+            read = self.d.ocr(w["rect"])
+            if read is None:
+                raise Refused("Windows OCR isn't available on this PC, so I can't read the screen.")
+            norm = [(" ".join(t.lower().split()), t, r) for t, r in read]
+            hits = []
+            for test in (lambda n: n == want, lambda n: n.startswith(want), lambda n: want in n):
+                hits = [(t, r) for n, t, r in norm if test(n)]
+                if hits:
+                    break
+            if not hits:
+                seen = ", ".join(f'"{t}"' for _, t, _ in norm[:40])
+                raise Refused(f"I couldn't read \"{text}\" in that window. On screen: {seen or 'nothing readable'}")
+            hits.sort(key=lambda h: (h[1][1], h[1][0]))
+            if len(hits) > 1:
+                if not nth:
+                    where = "; ".join(f'{i + 1}: "{t}" at ({(r[0] + r[2]) // 2 - w["rect"][0]},{(r[1] + r[3]) // 2 - w["rect"][1]})'
+                                      for i, (t, r) in enumerate(hits[:10]))
+                    raise Refused(f"\"{text}\" is on screen {len(hits)} times ({where}). Add --nth N to pick one (1 = top).")
+                if not 1 <= int(nth) <= len(hits):
+                    raise Refused(f"There are only {len(hits)} matches.", 400)
+                hits = [hits[int(nth) - 1]]
+            t, r = hits[0]
+            sx, sy = (r[0] + r[2]) // 2, (r[1] + r[3]) // 2
+            # the words I read are what the AI asked for: hold them to the same rules as a named button
+            bad = self.policy.blocked_click([(t, "Button")], self.mode, studio=True)
+            if bad:
+                if self.mode == "full":
+                    raise Refused(f"That's \"{bad[:60]}\" - even in Full Access I never touch prices, sales, buying Robux/Premium or deleting (Noah's hard blocks).")
+                raise Refused(f"That's \"{bad[:60]}\" - I never click submit/upload/buy/pay/confirm/publish/OK/save/delete buttons. Tell Noah it's ready for him to check and click.")
+            pays = t if self.mode == "full" and self.policy.spend_click([(t, "Button")]) else None
+            name, spend = self._click_screen(sx, sy, button, bool(double), w, spend_as=pays)
+            self.on_event(f"{'double-' if double else ''}{button} click on \"{t}\" (read from the screen) in window {w['id']}")
+            return {"ok": True, "clicked": name or t, "read": t, "spend": spend,
+                    "at": [sx - w["rect"][0], sy - w["rect"][1]], "window": w["id"]}
 
     def scroll(self, wid, x, y, clicks, wait=False):
         clicks = max(-20, min(20, int(clicks)))
@@ -715,20 +773,24 @@ class Controller:
         data = self.upload_list()
         return {"source": "upload list (turn on the plugin's AI helper mode for live status)", "items": data["items"]}
 
-    def fill_item(self, title, submit=False):
+    def fill_item(self, title, submit=False, stop_at_confirm=False):
         if not title:
             raise Refused("Say which item (its title).", 400)
         with self._lock:
             self.tick()
             if self.paused:
                 raise Refused("Noah has paused remote control.", 423)
-            return fillitem.run(self, title, bool(submit))
+            return fillitem.run(self, title, bool(submit), stop_at_confirm=bool(stop_at_confirm))
 
-    def wait_for(self, wid=None, texts=None, change=True, timeout=30, shot=False):
-        """Block until the window changes, one of `texts` appears, a new Studio window opens,
-        or `timeout` - then report what happened (and one screenshot if asked)."""
+    def wait_for(self, wid=None, texts=None, change=True, timeout=30, shot=False, ocr=None):
+        """Block until the window changes, one of `texts` appears (or, read off the screen, one of
+        `ocr`), a new Studio window opens, or `timeout` - then report what happened (and one
+        screenshot if asked)."""
         timeout = max(1.0, min(float(timeout), 120.0))
         texts = [t.lower() for t in (texts or []) if t]
+        ocr = [t.lower() for t in (ocr or []) if isinstance(t, str) and t.strip()]
+        if ocr and not hasattr(self.d, "ocr"):
+            raise Refused("Windows OCR isn't available here, so I can't read the screen.")
         w = self._target_window(wid)
         before_ids = {x["id"] for x in self._bot_windows()}
         sig = self.d.signature(w["id"], w["rect"]) if change else None
@@ -754,6 +816,16 @@ class Controller:
                 if hit:
                     reason, matched = "text", hit
                     break
+            if ocr:
+                w = self._window(w["id"])  # it may have moved
+                if self.d.foreground_id() == w["id"] or w["id"] == 0:  # only read what's really showing
+                    read = self.d.ocr(w["rect"])
+                    if read is None:
+                        raise Refused("Windows OCR isn't available on this PC, so I can't read the screen.")
+                    hit = next(((t, r) for t, r in read if any(k in t.lower() for k in ocr)), None)
+                    if hit:
+                        reason, matched = "text", hit[0]
+                        break
             if change and self.d.signature(w["id"], w["rect"]) != sig:
                 reason = "changed"
                 break
@@ -963,6 +1035,9 @@ def make_handler(controller, token, view_key=None):
                     self._send(200, controller.focus(int(b["window"])))
                 elif path == "/click":
                     self._send(200, controller.click(int(b["window"]), b["x"], b["y"], b.get("button", "left"), b.get("double", False)))
+                elif path == "/click-text":
+                    self._send(200, controller.click_text(b.get("window"), b.get("text"), b.get("button", "left"),
+                                                          b.get("double", False), b.get("nth")))
                 elif path == "/scroll":
                     self._send(200, controller.scroll(int(b["window"]), b["x"], b["y"], b.get("clicks", -3)))
                 elif path == "/type":
@@ -974,9 +1049,9 @@ def make_handler(controller, token, view_key=None):
                 elif path == "/batch":
                     self._send(200, controller.batch(b.get("steps"), b.get("shot")))
                 elif path == "/fill-item":
-                    self._send(200, controller.fill_item(b.get("title"), b.get("submit", False)))
+                    self._send(200, controller.fill_item(b.get("title"), b.get("submit", False), b.get("stop_at_confirm", False)))
                 elif path == "/wait":
-                    self._send(200, controller.wait_for(b.get("window"), b.get("texts"), b.get("change", True), b.get("timeout", 30), b.get("shot", False)))
+                    self._send(200, controller.wait_for(b.get("window"), b.get("texts"), b.get("change", True), b.get("timeout", 30), b.get("shot", False), b.get("ocr")))
                 elif path == "/done":
                     self._send(200, controller.mark_done(b.get("title")))
                 else:

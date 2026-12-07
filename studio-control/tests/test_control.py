@@ -2,6 +2,7 @@
 end to end, against a fake Windows driver. Run: python -m unittest discover -s tests -t ."""
 
 import base64
+import argparse
 import contextlib
 import io
 import json
@@ -718,6 +719,7 @@ class PluginBridge:
     """Answers bridge commands the way the plugin's AI helper mode would."""
 
     selected = False  # False = don't track selection (older tests)
+    on_open_save = None  # set to make open_save "open" the upload window
 
     def __init__(self, bridge, items, log):
         self.b, self.log = bridge, log
@@ -736,6 +738,11 @@ class PluginBridge:
             if cmd["op"] == "is_selected" and self.selected is not False:
                 ok = ok and self.selected == it.get("id")
             msg = "ready" if ok else "needs fix"
+            if cmd["op"] == "open_save":  # an older plugin (or tests that don't set it) can't
+                ok = ok and self.on_open_save is not None
+                if ok:
+                    self.selected = it.get("id")
+                    self.on_open_save()
             if ok and cmd["op"] == "mark_uploaded":
                 it["uploaded"] = True
             self.b.result({"id": cmd["id"], "ok": ok, "message": msg, "item": it})
@@ -931,15 +938,19 @@ class FillItemTests(unittest.TestCase):
         f = self.form = {"title": "Vx Test Hair (Original)", "desc": "", "content": "Development Item",
                          "cat": "Choose one", "creator": "Me", "open": None, "off": 0, "focus": None, "validated": False}
 
+        self.popup_ocr = {}
+
         def lines(rect):
-            if rect != [500, 200, 1100, 800]:
+            if tuple(rect) in self.popup_ocr:
+                return self.popup_ocr[tuple(rect)]
+            if rect != [500, 200, 1100, 800] or not any(w["id"] == DIALOG for w in d.wins):
                 return []
             out = [("Title", (520, 230, 560, 250)), (f["title"], (700, 230, 900, 250)),
                    ("Description", (520, 280, 620, 300)),
                    ("Content Type", (520, 330, 640, 350)), ("Development Item", (700, 330, 820, 350)),
                    ("Avatar Item", (850, 330, 950, 350)),
                    ("Asset Category", (520, 380, 650, 400)), (f["cat"], (700, 380, 820, 400)),
-                   ("Cancel", (900, 760, 960, 780)), ("80", (1000, 760, 1030, 780))]
+                   ("80", (880, 760, 910, 780)), ("Cancel", (960, 760, 1020, 780))]
             if f["desc"]:
                 out.append((f["desc"].splitlines()[0], (700, 280, 950, 300)))
             if f["validated"]:
@@ -957,6 +968,8 @@ class FillItemTests(unittest.TestCase):
         def on_click(x, y, button):
             if (x, y) == (105, 140):
                 d.wins.append({"id": DIALOG, "title": "Asset Configuration", "rect": [500, 200, 1100, 800]})
+                return
+            if self.on_form_click and self.on_form_click(x, y):
                 return
             if f["open"]:
                 for o, rc in lines([500, 200, 1100, 800]):
@@ -993,7 +1006,33 @@ class FillItemTests(unittest.TestCase):
                 f["desc"] = text
         d.paste = paste
         self.b.items[0]["title"] = "Vx Test Hair (Original)"
+        self.on_form_click = None
         return f
+
+    def _with_pay_question(self, charged=80):
+        d = self.d
+        ASK = {"id": 950, "title": "RobloxStudio", "rect": [600, 400, 966, 573]}
+        self.paid = False
+        self.popup_ocr[(600, 400, 966, 573)] = [
+            ("Are you sure you want to submit \"Vx Test Hair (Original)\"?", (610, 420, 950, 436)),
+            (f"Your Roblox account will be charged {charged}.", (610, 440, 900, 456)),
+            ("Pay & Submit", (810, 534, 875, 550)), ("Cancel", (890, 534, 940, 550))]
+
+        def on_form_click(x, y):
+            if (x, y) == (895, 770):
+                d.wins.append(dict(ASK))
+                return True
+            if (x, y) == (842, 542):  # Pay & Submit
+                self.paid = True
+                d.wins = [w for w in d.wins if w["id"] not in (950, DIALOG)]
+                d.wins.append({"id": 951, "title": "RobloxStudio", "rect": [600, 400, 900, 500]})
+                self.popup_ocr[(600, 400, 900, 500)] = [("Your item was submitted successfully", (610, 420, 890, 436))]
+                return True
+            if (x, y) == (915, 542):  # Cancel
+                d.wins = [w for w in d.wins if w["id"] != 950]
+                return True
+            return False
+        self.on_form_click = on_form_click
 
     def test_asset_configuration_filled_off_the_screen(self):
         f = self._asset_config()
@@ -1005,7 +1044,7 @@ class FillItemTests(unittest.TestCase):
         self.assertNotIn(("paste", "Vx Test Hair (Original)"), self.d.actions)
         self.assertTrue(any(a[0] == "scroll" for a in self.d.actions))  # Hair and Secret Co needed scrolling
         self.assertTrue(any("Validation Succeeded" in st for st in r["steps"]), r["steps"])
-        fee = [c for c in clicks(self.d) if c[1] >= 900 and c[2] >= 760]
+        fee = [c for c in clicks(self.d) if c[2] >= 760]
         self.assertEqual(fee, [])  # never the Robux button (or Cancel)
         self.assertIn("click the Robux button yourself", r["message"])
 
@@ -1025,13 +1064,53 @@ class FillItemTests(unittest.TestCase):
         self.assertEqual(r["detail"], "no_option")
         self.assertEqual(f["creator"], "Me")  # nothing else was picked
 
-    def test_submit_is_left_to_noah_on_a_screen_filled_form(self):
+    def test_screen_form_submit_needs_a_budget(self):
         self._asset_config()
-        self.c.enable_full("FULL ACCESS", 60)
+        self._with_pay_question()
+        self.c.enable_full("FULL ACCESS", 60)  # no budget
         r = self.c.fill_item("Vx Test Hair (Original)", submit=True)
         self.assertFalse(r["ok"])
-        self.assertEqual(r["detail"], "submit_by_hand")
-        self.assertEqual([c for c in clicks(self.d) if c[1] >= 900 and c[2] >= 760], [])
+        self.assertEqual(r["detail"], "no_budget")
+        self.assertEqual([c for c in clicks(self.d) if c[2] >= 760], [])
+
+    def test_screen_form_submit_in_normal_mode_is_refused(self):
+        self._asset_config()
+        r = self.c.fill_item("Vx Test Hair (Original)", submit=True)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["stage"], "submit")
+        self.assertIn("Full Access", r["message"])
+        self.assertEqual([c for c in clicks(self.d) if c[2] >= 760], [])
+
+    def test_screen_form_full_access_pays_and_marks_uploaded(self):
+        self._asset_config()
+        self._with_pay_question()
+        self.c.enable_full("FULL ACCESS", 60, max_uploads=3)
+        r = self.c.fill_item("Vx Test Hair (Original)", submit=True)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["stage"], "uploaded")
+        self.assertTrue(self.paid)
+        self.assertEqual(self.c.spent, {"uploads": 1, "robux": 80})  # the fee read off the screen
+        self.assertIn(("mark_uploaded", "Vx Test Hair (Original)"), self.plugin_log)
+
+    def test_screen_form_stop_at_confirm(self):
+        self._asset_config()
+        self._with_pay_question()
+        self.c.enable_full("FULL ACCESS", 60, max_uploads=3)
+        r = self.c.fill_item("Vx Test Hair (Original)", submit=True, stop_at_confirm=True)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["stage"], "confirm_open")
+        self.assertFalse(self.paid)
+        self.assertIn("charged 80", r["message"])
+
+    def test_screen_form_higher_charge_is_cancelled(self):
+        self._asset_config()
+        self._with_pay_question(charged=750)
+        self.c.enable_full("FULL ACCESS", 60, max_robux=1000)
+        r = self.c.fill_item("Vx Test Hair (Original)", submit=True)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["detail"], "fee_changed")
+        self.assertFalse(self.paid)
+        self.assertNotIn(950, [w["id"] for w in self.d.wins])  # the question was cancelled
 
     def test_hint_text_on_the_form_is_not_an_error(self):
         self.d.window_els = [{"type": "Text", "name": "Description must not exceed 1000 characters"}]
@@ -1039,6 +1118,24 @@ class FillItemTests(unittest.TestCase):
         self.assertTrue(r["ok"], r)
 
     # --- the open step (Grok Bot's report: dialog never opened, then "couldn't find the Title box")
+
+    def test_plugin_opens_save_to_roblox_no_menus(self):
+        self.b.items[0]["id"] = "item-1"
+        self.plugin.on_open_save = lambda: self.d.wins.append(
+            {"id": DIALOG, "title": "Save to Roblox", "rect": [500, 200, 1100, 800]})
+        r = self.c.fill_item(ITEM["title"])
+        self.assertTrue(r["ok"], r)
+        self.assertIn(("open_save", ITEM["title"]), self.plugin_log)
+        self.assertEqual([c for c in clicks(self.d) if c[3] == "right"], [])  # no right-click menus
+        self.assertNotIn(("key", "apps"), self.d.actions)
+        self.assertTrue(any("by the plugin" in st for st in r["steps"]), r["steps"])
+
+    def test_plugin_open_that_shows_nothing_falls_back_to_the_menu(self):
+        self.b.items[0]["id"] = "item-1"
+        self.plugin.on_open_save = lambda: None  # Studio didn't open anything
+        r = self.c.fill_item(ITEM["title"])
+        self.assertTrue(r["ok"], r)
+        self.assertTrue([c for c in clicks(self.d) if c[3] == "right"])  # the Explorer menu way, as before
 
     def test_place_named_upload_is_not_taken_for_the_dialog(self):
         self.d.wins[0]["title"] = "UGC Uploads - Roblox Studio"  # title has "upload" in it
@@ -1561,6 +1658,129 @@ class WaitTests(unittest.TestCase):
         r = self.c.wait_for(DIALOG, change=False, timeout=2)
         self.assertEqual(r["reason"], "timeout")
         self.assertEqual(r["waited_s"], 2.0)
+
+
+class OcrToolTests(unittest.TestCase):
+    """wait --ocr and click --at-ocr: for words Studio draws itself (no UIA)."""
+
+    def setUp(self):
+        self.d = FakeDriver()
+        self.d.fg = DIALOG
+        self.n = [0]
+
+        def sleep(s):
+            self.n[0] += 1
+            if self.n[0] == 3:
+                self.trigger()
+        self.trigger = lambda: None
+        self.c = Controller(self.d, {"min_seconds_between_actions": 0}, sleep=sleep)
+
+    def test_wait_ocr_sees_drawn_text(self):
+        self.d.ocr_pages = [[("Validating...", (600, 300, 700, 320))]]
+
+        def trig():
+            self.d.ocr_pages = [[("Validation Succeeded", (600, 300, 760, 320))]]
+        self.trigger = trig
+        r = self.c.wait_for(DIALOG, ocr=["validation succeeded"], change=False, timeout=10)
+        self.assertEqual(r["reason"], "text")
+        self.assertEqual(r["matched"], "Validation Succeeded")
+
+    def test_wait_ocr_never_reads_a_covered_window(self):
+        self.d.fg = MAIN
+        self.d.ocr_pages = [[("Validation Succeeded", (600, 300, 760, 320))]]
+        self.assertEqual(self.c.wait_for(DIALOG, ocr=["validation succeeded"], change=False, timeout=2)["reason"], "timeout")
+
+    def test_click_text_clicks_the_middle(self):
+        self.d.ocr_pages = [[("Save to File...", (600, 300, 700, 320)), ("Save to Roblox...", (600, 330, 720, 350))]]
+        r = self.c.click_text(DIALOG, "save to roblox")
+        self.assertEqual(r["read"], "Save to Roblox...")
+        self.assertIn(("click", 660, 340, "left", False), self.d.actions)
+        self.assertEqual(r["at"], [160, 140])
+
+    def test_click_text_ambiguous_needs_nth(self):
+        self.d.ocr_pages = [[("Hair", (600, 400, 640, 420)), ("Hair", (600, 300, 640, 320))]]
+        with self.assertRaises(Refused) as e:
+            self.c.click_text(DIALOG, "Hair")
+        self.assertIn("2 times", str(e.exception))
+        self.c.click_text(DIALOG, "Hair", nth=1)
+        self.assertIn(("click", 620, 310, "left", False), self.d.actions)
+
+    def test_click_text_never_submits_in_normal_mode(self):
+        for word in ("Submit", "Pay & Submit", "Buy Robux"):
+            self.d.ocr_pages = [[(word, (900, 700, 960, 720))]]
+            with self.assertRaises(Refused):
+                self.c.click_text(DIALOG, word)
+        self.assertFalse([a for a in self.d.actions if a[0] == "click"])
+
+    def test_click_text_missing_lists_what_it_saw(self):
+        self.d.ocr_pages = [[("Cancel", (900, 700, 960, 720))]]
+        with self.assertRaises(Refused) as e:
+            self.c.click_text(DIALOG, "Save to Roblox")
+        self.assertIn('"Cancel"', str(e.exception))
+
+
+class RunAllTests(unittest.TestCase):
+    """studioctl run-all, with the server faked."""
+
+    def setUp(self):
+        self.calls = []
+        self.items = [{"id": "item-1", "title": "A", "status": "Ready"},
+                      {"id": "item-2", "title": "B", "status": "Needs fix"},
+                      {"id": "item-3", "title": "C", "status": "Ready", "uploaded": True},
+                      {"id": "item-4", "title": "D", "status": "Ready"}]
+        self.fill = lambda body: {"ok": True, "stage": "uploaded", "message": "ok", "seconds": 40.0,
+                                  "steps": ["start", "open"], "step_times": [0.0, 3.2]}
+        self.wait_reason = "text"
+        self._old = (studioctl.post, studioctl.get_json)
+
+        def post(url, key, path, body, timeout=30):
+            self.calls.append((path, body))
+            if path == "/fill-item":
+                return self.fill(body)
+            if path == "/wait":
+                return {"reason": self.wait_reason, "matched": "success", "waited_s": 1}
+            return {"ok": True, "done": 1}
+        studioctl.post = post
+        studioctl.get_json = lambda url, key, path: {"items": self.items}
+
+    def tearDown(self):
+        studioctl.post, studioctl.get_json = self._old
+
+    def run_all(self, **kw):
+        a = argparse.Namespace(**{"submit": False, "stop_at_confirm": False, "limit": None, "wait_each": 30, **kw})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = studioctl.run_all({}, "u", "k", a)
+        return code, out.getvalue()
+
+    def test_does_only_ready_items_with_timings(self):
+        code, out = self.run_all(submit=True)
+        self.assertEqual(code, 0, out)
+        fills = [b["title"] for p, b in self.calls if p == "/fill-item"]
+        self.assertEqual(fills, ["item-1", "item-4"])
+        first = json.loads(out.splitlines()[1])
+        self.assertEqual(first["steps"][1], {"t": 3.2, "step": "open"})
+        self.assertEqual(first["seconds"], 40.0)
+
+    def test_stops_at_first_problem(self):
+        self.fill = lambda body: {"ok": False, "stage": "open", "message": "Stopped", "steps": []}
+        code, out = self.run_all(submit=True)
+        self.assertEqual(code, 2)
+        self.assertEqual(len([1 for p, _ in self.calls if p == "/fill-item"]), 1)
+
+    def test_normal_mode_waits_for_noah_then_marks_done(self):
+        self.fill = lambda body: {"ok": True, "stage": "filled", "message": "ready", "window": 7, "steps": []}
+        code, out = self.run_all()
+        self.assertEqual(code, 0, out)
+        self.assertEqual([b["title"] for p, b in self.calls if p == "/done"], ["A", "D"])
+
+    def test_window_closed_without_success_stops(self):
+        self.fill = lambda body: {"ok": True, "stage": "filled", "message": "ready", "window": 7, "steps": []}
+        self.wait_reason = "window closed"
+        code, out = self.run_all()
+        self.assertEqual(code, 2)
+        self.assertFalse([1 for p, _ in self.calls if p == "/done"])
+        self.assertIn("closed without a success message", out)
 
 
 class EndToEndTests(unittest.TestCase):

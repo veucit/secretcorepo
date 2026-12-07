@@ -69,7 +69,36 @@ end
 function EasyMode.resolveMesh(src: MeshSource, s, deps: Deps): (MeshPart?, string?)
 	if src.kind == "part" then
 		if not src.part.Parent then
+			-- a copy kept by an earlier run (see below)?
+			local kept = Workspace:FindFirstChild(EasyMode.IMPORT_FOLDER)
+			kept = kept and kept:FindFirstChild(s.style)
+			if kept and kept:IsA("MeshPart") then
+				src.part = kept
+				return kept, nil
+			end
 			return nil, "The hair you selected was deleted. Select it again."
+		end
+		local ours = Store.getRoot(false)
+		if ours and src.part:IsDescendantOf(ours) then
+			-- the hair is inside one of the plugin's own items, which every run rebuilds: keep a copy as
+			-- the source, so a second Make everything still has it
+			local folder = importFolder()
+			local old = folder:FindFirstChild(s.style)
+			if old and old:IsA("MeshPart") then
+				src.part = old
+				return old, nil
+			end
+			local copy = src.part:Clone()
+			copy.Name = s.style
+			copy.Anchored = true
+			for _, d in copy:GetChildren() do
+				if not d:IsA("SurfaceAppearance") then
+					d:Destroy()
+				end
+			end
+			copy.Parent = folder
+			src.part = copy
+			return copy, nil
 		end
 		return src.part, nil
 	end

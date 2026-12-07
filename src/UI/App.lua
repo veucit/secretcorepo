@@ -47,6 +47,7 @@ function App.new(plugin: Plugin, widget: DockWidgetPluginGui)
 	end)
 	self.mode = if okMode and mode == "Advanced" then "Advanced" else "Easy"
 	self.bot = BotBridge.new({
+		plugin = plugin,
 		settings = function()
 			return self.settings
 		end,

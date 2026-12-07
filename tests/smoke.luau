@@ -1407,7 +1407,7 @@ check(summary ~= nil, "all colors ready after one click")
 local progressCaption = inEasy(function(d)
 	return d.Name == "Caption"
 end)
-check(progressCaption and progressCaption.Text == "Done - check the results below.", "progress bar finished")
+check(progressCaption and progressCaption.Text == "Done - made 3 colors. Check the results below.", "progress bar finished (says how many)")
 local working2 = settingsStore["SecretCoUGCSetup_v1_working"]
 check(Fitter.check(Store.getMaster("Wolfcut"), { typeKey = "Hair", attachment = "HairAttachment", bodyScale = working2.bodyScale }) == true, "auto-fitted inside bounds")
 
@@ -1588,6 +1588,19 @@ for _, it in snap.items do
 end
 check(idsOk and #snap.items > 0, "every item has its own id")
 check(bot:snapshot().items[1].id == snap.items[1].id, "ids stay the same between syncs")
+local saveCalls = 0
+bot.deps.plugin = {
+	SaveSelectedToRoblox = function()
+		saveCalls += 1
+	end,
+}
+local targetId = bot:idFor(botTarget.accessory)
+local okOpen, openMsg = bot:run({ op = "open_save", item = targetId })
+check(okOpen and openMsg == "opening Save to Roblox", "open_save answers straight away: " .. tostring(openMsg))
+check(saveCalls == 1, "open_save asks Studio to open Save to Roblox once")
+check(Store.accessoryFrom(selection[1]) == botTarget.accessory and #selection == 1, "open_save selects exactly the item first")
+bot.deps.plugin = nil
+check(bot:run({ op = "open_save", item = targetId }) == false, "open_save without the plugin object says no")
 bot.http = fakeHttp
 local oldGen = bot.gen
 bot.gen += 1
@@ -1608,6 +1621,17 @@ check(easyLabel("FBX picked") ~= nil, "FBX explained (Import 3D, then Use select
 selection = { model }
 clickEasy("Use selected hair")
 check(easyLabel("✓ WavyBob_Import") ~= nil, "selected imported hair used")
+local accSel = InstanceLib.new("Accessory")
+accSel.Name = "Vx Test Hair"
+local accHandle = InstanceLib.new("MeshPart")
+accHandle.Name = "Handle"
+accHandle.Parent = accSel
+selection = { accSel }
+clickEasy("Use selected hair")
+check(easyLabel("✓ Vx Test Hair") ~= nil, "a selected Accessory gives its own name, not Handle")
+selection = { accHandle }
+clickEasy("Use selected hair")
+check(easyLabel("✓ Vx Test Hair") ~= nil and easyLabel("✓ Handle") == nil, "a selected Handle gives its Accessory's name")
 
 -- Mode switch
 button("Advanced tools ▸").Activated:Fire()

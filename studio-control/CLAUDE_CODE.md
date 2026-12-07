@@ -36,8 +36,17 @@ For each item:
 3. **Normal mode:** tell Noah "<title> is ready - please check and click Submit". Then run
    `./studioctl.exe wait --text "success" --timeout 300` and go on to the next item.
 
-   **Full mode:** run `./studioctl.exe fill-item item-3 --submit` instead. It also clicks Submit,
-   confirms the fee, waits for the result and marks the item uploaded.
+   **Full mode:** run `./studioctl.exe fill-item item-3 --submit` instead. It also clicks the
+   fee button, confirms "Pay & Submit", waits for the result and marks the item uploaded. It
+   only works if Noah set a budget (uploads or Robux) when he turned Full Access on, and it
+   cancels if Roblox asks for more Robux than the button showed. Add `--stop-at-confirm` to stop
+   at Roblox's "Pay & Submit" question so Noah clicks it himself.
+
+   **Many items:** `./studioctl.exe run-all` does `fill-item` for every Ready item in turn and
+   prints one JSON line per item, with each step's time. Without `--submit` it waits for Noah to
+   submit each one (and marks it done when Roblox says it worked) before starting the next. With
+   `--submit` (Full Access only) it submits them all within the budget. It stops at the first
+   problem: tell Noah that message. Give it a long timeout (600000 ms) and run it again to go on.
 4. **If `fill-item` says STOPPED**, the message starts with the step it stopped at (for example
    "Stopped at step 3/6 open Save to Roblox: ..."). Tell Noah that message word for word. Don't
    keep retrying: it already retries the open step itself.
@@ -63,6 +72,10 @@ screenshot.
   Studio window (keys go to the window of your latest `shot`, or Studio's front window if that one
   has closed).
 - `select "Creator" "Secret Co"` picks a dropdown option by name.
+- Studio draws some windows itself (the right-click menu, Asset Configuration), so `text` can't
+  see their words. For those, `click --at-ocr "Save to Roblox" --window ID` reads the screen and
+  clicks that text in one call (add `--nth 2` if it's there twice), and
+  `wait --ocr "Validation Succeeded" --window ID --timeout 120` waits until that text shows.
 - `windows` lists the windows. Pop-ups such as Save to Roblox are often their own window, so use
   `text --window ID` or `shot --window ID` for that one.
 - If AI helper mode is off, `list` and `done "Title"` use the list Noah loaded instead.

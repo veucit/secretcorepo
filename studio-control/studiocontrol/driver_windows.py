@@ -166,7 +166,7 @@ class WindowsDriver:
                 win32gui.ShowWindow(window_id, win32con.SW_RESTORE)
         except Exception:  # noqa: BLE001
             pass
-        for how in (self._focus_plain, self._focus_attached, self._focus_after_input):
+        for how in (self._focus_plain, self._focus_attached, self._focus_after_input, self._focus_taskbar):
             try:
                 how(window_id)
             except Exception:  # noqa: BLE001
@@ -194,6 +194,42 @@ class WindowsDriver:
         finally:
             if attached:
                 u.AttachThreadInput(me, other, False)
+
+    def _focus_taskbar(self, hwnd):
+        """What works when Windows refuses every other way: press Studio's taskbar button (as a person
+        would), through UI Automation. Only when Studio isn't already in front - pressing the button
+        of the window in front would minimise it."""
+        if self.foreground_id() == hwnd or self.studio_in_front():
+            return
+        for cls in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+            try:
+                bars = self.desk.windows(class_name=cls)
+            except Exception:  # noqa: BLE001
+                continue
+            for bar in bars:
+                try:
+                    buttons = bar.descendants(control_type="Button")
+                except Exception:  # noqa: BLE001
+                    continue
+                for btn in buttons:
+                    name = (btn.element_info.name or "").strip().lower()
+                    if not name.startswith("roblox studio"):
+                        continue
+                    try:
+                        btn.iface_invoke.Invoke()
+                    except Exception:  # noqa: BLE001
+                        try:
+                            btn.click_input()
+                        except Exception:  # noqa: BLE001
+                            continue
+                    time.sleep(0.4)
+                    if self.foreground_id() != hwnd:
+                        # Studio is in front now (maybe another of its windows): hand over within Studio
+                        try:
+                            self._focus_attached(hwnd)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return
 
     @staticmethod
     def _focus_after_input(hwnd):

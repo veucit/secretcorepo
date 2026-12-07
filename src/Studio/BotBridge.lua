@@ -13,6 +13,9 @@
 	      deselect       clear the selection (so fill-item can tell whether its click selected the item)
 	      prep           clean it for Roblox's upload check, check it, select it if Ready
 	      mark_uploaded  mark it uploaded (same as the Mark uploaded button)
+	      open_save      select it and open Studio's own Save to Roblox window for it
+	                     (plugin:SaveSelectedToRoblox - the same window as Explorer > Save to Roblox;
+	                     nothing is filled in or submitted by the plugin)
 	Every change is one undo step. Nothing is ever deleted except what the upload cleanup
 	removes from the plugin's own staged copies (never the item's own part).
 ]]
@@ -43,6 +46,7 @@ export type Deps = {
 	onChange: (() -> ())?, -- refresh the UI after a change
 	onStatus: ((boolean, string?) -> ())?, -- connected / not connected (+ why: "permission", "not running")
 	http: any?, -- HttpService (tests pass a fake)
+	plugin: any?, -- the plugin object (open_save uses plugin:SaveSelectedToRoblox)
 }
 
 function BotBridge.new(deps: Deps)
@@ -259,7 +263,7 @@ function BotBridge:run(cmd): (boolean, string, any)
 		local ok, msg = onlySelected(e.accessory)
 		return ok, msg, where
 	end
-	if (cmd.op == "prep" or cmd.op == "mark_uploaded") and busy() then
+	if (cmd.op == "prep" or cmd.op == "mark_uploaded" or cmd.op == "open_save") and busy() then
 		return false, "Studio is busy with another step (e.g. Make everything). Try again in a moment.", nil
 	end
 	if cmd.op == "prep" then
@@ -288,6 +292,26 @@ function BotBridge:run(cmd): (boolean, string, any)
 		info.id = where.id
 		info.path = where.path
 		return true, if note then "ready (" .. note .. ")" else "ready", info
+	elseif cmd.op == "open_save" then
+		local p = self.deps.plugin
+		if not p then
+			return false, "The plugin can't open Save to Roblox here.", where
+		end
+		Selection:Set({ e.accessory })
+		local okSel, selMsg = onlySelected(e.accessory)
+		if not okSel then
+			return false, "Couldn't select it (" .. selMsg .. ").", where
+		end
+		-- it may wait until the window closes: run it on its own, answer straight away
+		task.spawn(function()
+			local ok, err = pcall(function()
+				p:SaveSelectedToRoblox()
+			end)
+			if not ok then
+				warn("[Secret Co UGC] Couldn't open Save to Roblox: " .. tostring(err))
+			end
+		end)
+		return true, "opening Save to Roblox", where
 	elseif cmd.op == "mark_uploaded" then
 		Util.record("Mark uploaded (AI helper)", function()
 			Store.setMeta(e.wrapper, "Uploaded", true)

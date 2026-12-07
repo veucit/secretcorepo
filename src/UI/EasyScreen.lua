@@ -70,7 +70,13 @@ function EasyScreen.build(app, page)
 			app:status("Select the imported hair in the Explorer first (the Model or MeshPart).", "warn")
 			return
 		end
-		local name = if sel:IsA("Model") then sel.Name else mp.Name
+		-- the hair's own name, never "Handle": a selected Accessory/Model gives its name, and so does
+		-- the Accessory/Model around a selected Handle
+		local holder = if sel:IsA("MeshPart") then sel.Parent else sel
+		local name = if holder and (holder:IsA("Model") or holder:IsA("Accessory"))
+			then holder.Name
+			elseif string.lower(mp.Name) == "handle" and mp.Parent and mp.Parent ~= workspace then mp.Parent.Name
+			else mp.Name
 		screen.setMesh({ kind = "part", part = mp :: MeshPart, name = name })
 	end, { tooltip = "Already imported? Select the hair in the Explorer, then click this." })
 	C.label(meshSec, "FBX file? Studio only lets plugins read OBJ. Use Home > Import 3D, select the hair in the Explorer, then click Use selected hair.", { dim = true, small = true })
@@ -320,10 +326,18 @@ function EasyScreen.build(app, page)
 			app.lastAutoFit = report.autoFit
 		end
 		results = report.results
+		if #results == 0 and #EasyMode.items(s.style) > 0 then -- show what's there, never a stale "Nothing made"
+			results = EasyMode.check(s, app:limits())
+		end
 		notesLabel.Text = table.concat(report.notes, "\n")
 		Theme.bind(notesLabel, { TextColor3 = "DimmedText" })
 		screen.renderResults()
-		progress.set(1, "Done - check the results below.")
+		if #results == 0 then
+			progress.set(1, "Nothing was made - pick at least one texture (step 2).")
+			app:status("Nothing was made - pick at least one texture (step 2).", "warn")
+			return false
+		end
+		progress.set(1, `Done - made {#results} color{if #results == 1 then "" else "s"}. Check the results below.`)
 		local root = Store.getStyleFolder(s.style, false)
 		if root then
 			Selection:Set({ root })

@@ -11,7 +11,8 @@ It can never:
   * do anything while a purchase / payment window is showing, or while paused.
 
 FULL ACCESS mode (only Noah can turn it on, on the PC, for a time limit). The lists above are
-lifted - the AI can click Submit and pay upload fees - EXCEPT the hard blocks Noah keeps ticked
+lifted - the AI can click Submit and pay upload fees - and, if Noah ticks "whole computer", it
+can see and click every app, not just Studio. Still EXCEPT the hard blocks Noah keeps ticked
 in control_settings.json ("full_access_hard_blocks"):
   * prices_and_sales: price / sale / sell / on sale / off sale controls
   * buy_robux_premium: buying Robux or Premium, real-money billing screens (these also lock)
@@ -152,15 +153,24 @@ class Policy:
                 return t
         return None
 
-    def key_allowed(self, key, mode="normal"):
+    def key_allowed(self, key, mode="normal", whole_computer=False):
         k = normalize_key(key)
         if mode != "full":
             return k in ALLOWED_KEYS
-        if not k or any(k == p or k.startswith(p + "+") or k.startswith(p) for p in NEVER_KEYS_PREFIXES):
+        if not k:
+            return False
+        if whole_computer:
+            # Whole-computer Full Access: Windows keys, Alt+Tab etc. are allowed (only the
+            # hard blocks below still apply).
+            if k in ("ctrl+alt+delete",):
+                return False
+        elif any(k == p or k.startswith(p + "+") or k.startswith(p) for p in NEVER_KEYS_PREFIXES):
             return False
         if self.hard.get("delete") and k in HARD_BLOCK_KEYS["delete"]:
             return False
         last = k.split("+")[-1]
+        if whole_computer:
+            return last in KNOWN_KEYS or last == "tab"
         return last in KNOWN_KEYS and last != "win"
 
 

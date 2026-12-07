@@ -16,6 +16,10 @@ for it, on purpose.
   POST /key       {"key": "tab", "window": ID?}
   POST /select    {"window": ID, "label": "Creator", "option": "Secret Co", "at": [x, y]?}
   POST /batch     {"steps": [{"action": "click", ...}, ...], "shot": {"window": ID, "max_width": 1600}}
+  GET  /items                        every item + status/problems (plugin's Grok Bot mode) or the list
+  POST /fill-item {"title": "...", "submit": false}   fill one item's Save to Roblox form on the PC
+  POST /wait      {"window": ID?, "texts": [..], "change": true, "timeout": 30, "shot": false}
+  GET  /live?k=VIEW_KEY              Noah's live view page (view-only key; frames, status, STOP)
   GET  /client                       studioctl.py (the command-line tool for the AI's computer)
   GET  /list                         the upload list Noah loaded (titles, descriptions...)
   POST /done      {"title": "..."}       mark an item as handled
@@ -36,6 +40,7 @@ The driver does the real screen work (driver_windows.py; a fake one in tests):
 """
 
 import base64
+import collections
 import hmac
 import json
 import logging
@@ -45,6 +50,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+from . import fillitem
 from . import policy as P
 
 log = logging.getLogger("studiocontrol")
@@ -70,7 +76,14 @@ class Controller:
         self.max_per_minute = int(s.get("max_actions_per_minute", 180))
         self.assumed_fee = int(s.get("assumed_upload_fee_robux", 750))
         self.state_dir = state_dir
-        self.on_event = on_event or (lambda text: None)
+        outer = on_event or (lambda text: None)
+        self.recent_events = collections.deque(maxlen=40)
+
+        def on_event_wrapped(text):
+            self.recent_events.append(time.strftime("%H:%M:%S ") + text)
+            outer(text)
+
+        self.on_event = on_event_wrapped
         self.clock = clock
         self.sleep = sleep
         self.paused = False
@@ -80,13 +93,19 @@ class Controller:
         self.zones = self._load_json("zones.json", [])
         self.done = set(self._load_json("done.json", []))
         self._recent = []
-        self._lock = threading.RLock()
+        self._lock = threading.RLock()  # one action at a time
+        self._state = threading.Lock()  # mode/pause flags - never held while acting, so STOP is instant
         # Full Access - always off at start
         self.mode = "normal"
         self.full_until = None  # clock() deadline, or None = until Noah turns it off
         self.budget = {"max_uploads": None, "max_robux": None}
         self.spent = {"uploads": 0, "robux": 0}
         self._upload = None  # {"at": clock, "fee": int, "fee_known": bool} for the upload in progress
+        self.whole = False  # Full Access over the whole computer (not just Studio)
+        self.bridge = None  # bridge.Bridge, set by the app (plugin's Grok Bot mode)
+        self.shot_format = s.get("screenshot_format", "jpeg")
+        self.shot_width = int(s.get("screenshot_max_width", 1000))
+        self.fill_recipe = s.get("fill_recipe")  # None = fillitem.DEFAULT_RECIPE
 
     # files ----------------------------------------------------------------------------------
     def _path(self, name):
@@ -110,17 +129,17 @@ class Controller:
 
     # Noah's controls (control window / hotkeys) - never reachable over HTTP ------------------
     def set_paused(self, paused):
-        with self._lock:
+        with self._state:
             self.paused = paused
             if not paused:
                 self.locked = None
         self.on_event("PAUSED - the AI can't do anything" if paused else "Resumed - the AI can control Studio again")
 
-    def enable_full(self, typed, minutes=60, max_uploads=None, max_robux=None):
+    def enable_full(self, typed, minutes=60, max_uploads=None, max_robux=None, whole_computer=False):
         """Turn Full Access on. Only the control window on Noah's PC calls this."""
         if (typed or "").strip() != FULL_ACCESS_PHRASE:
             raise ValueError(f"Full Access not turned on - you need to type {FULL_ACCESS_PHRASE} exactly.")
-        with self._lock:
+        with self._state:
             self.mode = "full"
             self.full_until = None if minutes is None else self.clock() + float(minutes) * 60
             self.budget = {"max_uploads": int(max_uploads) if max_uploads else None,
@@ -129,18 +148,21 @@ class Controller:
             self._upload = None
             self.locked = None
             self.paused = False
+            self.whole = bool(whole_computer)
         limit = "until you turn it off" if minutes is None else f"for {int(minutes)} minutes"
         b = self.budget_text()
-        self.on_event(f"FULL ACCESS ON {limit}{' - budget ' + b if b else ''}. Grok Bot can click Submit and pay upload fees.")
-        self._full_log({"event": "full_access_on", "minutes": minutes, "budget": self.budget})
+        scope = "see and click ANYTHING on this computer" if self.whole else "click Submit and pay upload fees in Studio"
+        self.on_event(f"FULL ACCESS ON {limit}{' - budget ' + b if b else ''}. Grok Bot can {scope}.")
+        self._full_log({"event": "full_access_on", "minutes": minutes, "budget": self.budget, "whole_computer": self.whole})
 
     def end_full(self, reason="turned off"):
-        with self._lock:
+        with self._state:
             if self.mode != "full":
                 return False
             self.mode = "normal"
             self.full_until = None
             self._upload = None
+            self.whole = False
         self.on_event(f"Full Access OFF ({reason}). Back to Normal mode.")
         self._full_log({"event": "full_access_off", "reason": reason, "spent": dict(self.spent)})
         return True
@@ -247,13 +269,26 @@ class Controller:
             now = self.clock()
         self._recent.append(now)
 
+    def _bot_windows(self):
+        """The windows Grok Bot may use: Studio's, or every window (+ id 0 = whole screen) in
+        whole-computer Full Access."""
+        if self.mode == "full" and self.whole:
+            wins = [dict(w) for w in self.d.all_windows()]
+            wins.append({"id": 0, "title": "Whole screen", "rect": list(self.d.screen_rect()), "foreground": False})
+            return wins
+        return self.d.studio_windows()
+
     def _window(self, wid):
-        for w in self.d.studio_windows():
+        for w in self._bot_windows():
             if w["id"] == wid:
                 return w
+        if self.mode != "full" or not self.whole:
+            raise Refused("That isn't an open Roblox Studio window. Call /windows (or take a new screenshot).", 404)
         raise Refused("That window isn't open any more. Call /windows (or take a new screenshot).", 404)
 
     def _bring_front(self, w):
+        if w["id"] == 0:
+            return
         if self.d.foreground_id() != w["id"]:
             if not self.d.focus(w["id"]):
                 raise Refused("I couldn't bring that Studio window to the front. Ask Noah to click on it.")
@@ -274,7 +309,9 @@ class Controller:
 
     def _check_point(self, sx, sy):
         root = self.d.root_at(sx, sy)
-        if not root or not root["studio"]:
+        if self.mode == "full" and self.whole:
+            root = root or {"id": None, "title": "", "rect": [0, 0, 0, 0], "studio": False}
+        elif not root or not root["studio"]:
             raise Refused("Something other than Roblox Studio is on top at that spot. I only click Studio.")
         if self.mode != "full":
             z = P.in_zone((sx, sy), root["title"], root["rect"], self.zones)
@@ -329,6 +366,8 @@ class Controller:
         left = self.time_left()
         return {
             "mode": self.mode,
+            "whole_computer": self.mode == "full" and self.whole,
+            "plugin_connected": bool(self.bridge and self.bridge.connected()),
             "full_access_time_left_s": left,
             "full_access_budget": self.budget if self.mode == "full" else None,
             "full_access_spent": self.spent if self.mode == "full" else None,
@@ -336,7 +375,7 @@ class Controller:
             "paused": self.paused,
             "locked": self.locked,
             "studio_in_front": self.d.studio_in_front(),
-            "windows": self.d.studio_windows(),
+            "windows": self._bot_windows(),
             "allowed_keys": "all except Windows/leave-Studio keys" + (" and Delete" if self.policy.hard.get("delete") else "")
             if self.mode == "full" else sorted(P.ALLOWED_KEYS),
             "never_clicks": (self.policy.click_words + sorted(self.policy.exact)) if self.mode == "normal" else self.policy.hard_block_names(),
@@ -349,15 +388,17 @@ class Controller:
         }
 
     def windows(self):
-        return self.d.studio_windows()
+        self.tick()
+        return self._bot_windows()
 
-    def screenshot(self, wid, max_width=1600):
+    def screenshot(self, wid, max_width=None, fmt=None):
         with self._lock:
             self.tick()
             if self.paused:
                 raise Refused("Noah has paused remote control.", 423)
             w = self._window(wid)
-            png, scale = self.d.capture(w["id"], w["rect"], max(320, min(int(max_width), 4000)))
+            fmt = fmt if fmt in ("png", "jpeg") else self.shot_format
+            png, scale = self.d.capture(w["id"], w["rect"], max(320, min(int(max_width or self.shot_width), 4000)), fmt)
             self.shots[wid] = (scale, tuple(w["rect"]))
             self.active_window = wid
             return png, scale, w
@@ -393,6 +434,16 @@ class Controller:
             self.on_event(f"focus window {wid}")
             return {"ok": True}
 
+    def _click_screen(self, sx, sy, button, double, w):
+        """Every click (Grok Bot's or fill-item's) goes through here: safety checks, budget, log."""
+        chain, root = self._check_point(sx, sy)
+        name = chain[0][0] if chain else None
+        spend = self._spend_check(chain)
+        if self.mode == "full":
+            self._full_log({"action": "click", "button": button, "double": bool(double), "screen": [sx, sy], "clicked": name, "spend": spend}, w)
+        self.d.click(sx, sy, button, bool(double))
+        return name, spend
+
     def click(self, wid, x, y, button="left", double=False, wait=False):
         if button not in ("left", "right"):
             raise Refused("button must be left or right.", 400)
@@ -401,12 +452,7 @@ class Controller:
             w = self._window(wid)
             sx, sy = self._screen_point(w, x, y)
             self._bring_front(w)
-            chain, root = self._check_point(sx, sy)
-            name = chain[0][0] if chain else None
-            spend = self._spend_check(chain)
-            if self.mode == "full":
-                self._full_log({"action": "click", "button": button, "double": bool(double), "x": x, "y": y, "clicked": name, "spend": spend}, w)
-            self.d.click(sx, sy, button, bool(double))
+            name, spend = self._click_screen(sx, sy, button, double, w)
             self.on_event(f"{'double-' if double else ''}{button} click at ({x},{y}) in window {wid}" + (f" on \"{name}\"" if name else ""))
             return {"ok": True, "clicked": name, "spend": spend}
 
@@ -418,7 +464,7 @@ class Controller:
             sx, sy = self._screen_point(w, x, y)
             self._bring_front(w)
             root = self.d.root_at(sx, sy)
-            if not root or not root["studio"]:
+            if not (self.mode == "full" and self.whole) and (not root or not root["studio"]):
                 raise Refused("Something other than Roblox Studio is on top at that spot.")
             self.d.scroll(sx, sy, clicks)
             self.on_event(f"scroll {clicks} at ({x},{y}) in window {wid}")
@@ -427,7 +473,7 @@ class Controller:
     def _target_window(self, wid):
         wid = wid if wid is not None else self.active_window
         if wid is None:
-            front = [w for w in self.d.studio_windows() if w.get("foreground")]
+            front = [w for w in self._bot_windows() if w.get("foreground")]
             if not front:
                 raise Refused("Say which window (take a screenshot of it first).")
             return front[0]
@@ -442,7 +488,7 @@ class Controller:
             self._guard(wait)
             w = self._target_window(wid)
             self._bring_front(w)
-            if not self.d.studio_in_front():
+            if not (self.mode == "full" and self.whole) and not self.d.studio_in_front():
                 raise Refused("Roblox Studio isn't the window in front, so I won't type.")
             if self.mode == "full":
                 self._full_log({"action": "type", "text": text[:200]}, w)
@@ -454,7 +500,7 @@ class Controller:
     def key(self, key, wid=None, wait=False):
         self.tick()  # a Full Access that just ended must not decide this key
         k = P.normalize_key(key)
-        if not self.policy.key_allowed(k, self.mode):
+        if not self.policy.key_allowed(k, self.mode, self.mode == "full" and self.whole):
             if self.mode == "full":
                 raise Refused(f"Key \"{key}\" isn't allowed (Windows keys, leaving Studio" + (", Delete" if self.policy.hard.get("delete") else "") + ").", 400)
             raise Refused(f"Key \"{key}\" isn't allowed. Allowed: {', '.join(sorted(P.ALLOWED_KEYS))}. (Never Enter or Space.)", 400)
@@ -462,7 +508,7 @@ class Controller:
             self._guard(wait)
             w = self._target_window(wid)
             self._bring_front(w)
-            if not self.d.studio_in_front():
+            if not (self.mode == "full" and self.whole) and not self.d.studio_in_front():
                 raise Refused("Roblox Studio isn't the window in front, so I won't press keys.")
             spend = None
             if self.mode == "full" and k.split("+")[-1] in ("enter", "space"):
@@ -574,11 +620,87 @@ class Controller:
             sw = shot.get("window", self.active_window)
             if sw is not None and not self.paused:
                 try:
-                    png, scale, w = self.screenshot(int(sw), int(shot.get("max_width", 1600)))
-                    out["screenshot"] = {"window": w["id"], "title": w["title"], "scale": scale, "png_base64": base64.b64encode(png).decode()}
+                    fmt = shot.get("format") if shot.get("format") in ("png", "jpeg") else self.shot_format
+                    img, scale, w = self.screenshot(int(sw), shot.get("max_width"), fmt)
+                    out["screenshot"] = {"window": w["id"], "title": w["title"], "scale": scale, "format": fmt,
+                                         "png_base64" if fmt == "png" else "jpeg_base64": base64.b64encode(img).decode()}
                 except Refused as e:
                     out["screenshot_error"] = str(e)
             return out
+
+    # Grok Bot helpers: items, fill-item, wait ---------------------------------------------------
+    def items(self):
+        """Every item as cheap text: from the plugin's Grok Bot mode if it's on, else the list."""
+        if self.bridge and self.bridge.connected():
+            return {"source": "plugin", "selected": self.bridge.selected, "items": self.bridge.items}
+        data = self.upload_list()
+        return {"source": "upload list (turn on the plugin's Grok Bot mode for live status)", "items": data["items"]}
+
+    def fill_item(self, title, submit=False):
+        if not title:
+            raise Refused("Say which item (its title).", 400)
+        with self._lock:
+            self.tick()
+            if self.paused:
+                raise Refused("Noah has paused remote control.", 423)
+            return fillitem.run(self, title, bool(submit))
+
+    def wait_for(self, wid=None, texts=None, change=True, timeout=30, shot=False):
+        """Block until the window changes, one of `texts` appears, a new Studio window opens,
+        or `timeout` - then report what happened (and one screenshot if asked)."""
+        timeout = max(1.0, min(float(timeout), 120.0))
+        texts = [t.lower() for t in (texts or []) if t]
+        w = self._target_window(wid)
+        before_ids = {x["id"] for x in self._bot_windows()}
+        sig = self.d.signature(w["id"], w["rect"]) if change else None
+        waited, reason, matched = 0.0, "timeout", None
+        while waited < timeout:
+            if self.paused:
+                reason = "paused"
+                break
+            self.sleep(0.5)
+            waited += 0.5
+            wins = self._bot_windows()
+            new = [x for x in wins if x["id"] not in before_ids]
+            if new:
+                reason, matched = "new window", new[0]["title"]
+                break
+            if not any(x["id"] == w["id"] for x in wins):
+                reason = "window closed"
+                break
+            if texts:
+                found = [t for e in (self.d.window_elements(w["id"]) or []) for t in (e.get("name"), e.get("value")) if t]
+                found += self.d.popup_texts()
+                hit = next((t for t in found if any(k in t.lower() for k in texts)), None)
+                if hit:
+                    reason, matched = "text", hit
+                    break
+            if change and self.d.signature(w["id"], w["rect"]) != sig:
+                reason = "changed"
+                break
+        out = {"reason": reason, "matched": matched, "waited_s": waited, "windows": self._bot_windows()}
+        if shot and reason not in ("paused", "window closed"):
+            target = wid if reason != "new window" else self._bot_windows()[-1]["id"]
+            try:
+                img, scale, sw = self.screenshot(int(target) if target is not None else w["id"])
+                out["screenshot"] = {"window": sw["id"], "title": sw["title"], "scale": scale, "format": self.shot_format,
+                                     ("png_base64" if self.shot_format == "png" else "jpeg_base64"): base64.b64encode(img).decode()}
+            except Refused as e:
+                out["screenshot_error"] = str(e)
+        return out
+
+    # Noah's live view -----------------------------------------------------------------------
+    def live_frame(self, width=1280):
+        rect = self.d.screen_rect()
+        img, _ = self.d.capture(0, rect, max(320, min(int(width), 2560)), "jpeg")
+        return img
+
+    def live_status(self):
+        self.tick()
+        return {"mode": self.mode, "whole_computer": self.mode == "full" and self.whole,
+                "time_left_s": self.time_left(), "budget": self.budget_text(), "paused": self.paused,
+                "locked": self.locked, "plugin_connected": bool(self.bridge and self.bridge.connected()),
+                "events": list(self.recent_events)}
 
     def upload_list(self):
         data = self._load_json("upload_list.json", None)
@@ -608,8 +730,34 @@ class Controller:
 CLIENT_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "client", "studioctl.py")
 
 
-def make_handler(controller, token):
+LIVE_PAGE = """<!doctype html><html><head><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Studio Control - live</title><style>
+body{margin:0;background:#111;color:#eee;font:14px Segoe UI,system-ui,sans-serif}
+#bar{position:sticky;top:0;padding:8px 10px;font-weight:bold;display:flex;gap:10px;align-items:center}
+#bar span{flex:1}#stop{background:#c4161c;color:#fff;border:0;padding:10px 18px;font-size:16px;font-weight:bold;border-radius:6px}
+img{width:100%;display:block}#log{font:12px Consolas,monospace;padding:8px;white-space:pre-wrap;color:#bbb}
+</style></head><body><div id=bar><span id=st>connecting...</span><button id=stop>STOP</button></div>
+<img id=v alt="live screen"><div id=log></div><script>
+const k=new URLSearchParams(location.search).get('k')||'';const v=document.getElementById('v');
+function next(){v.src='/live/frame.jpg?k='+encodeURIComponent(k)+'&t='+Date.now()}
+v.onload=()=>setTimeout(next,150);v.onerror=()=>setTimeout(next,1500);next();
+async function st(){try{const r=await fetch('/live/status?k='+encodeURIComponent(k));const j=await r.json();
+const b=document.getElementById('bar');let t;
+if(j.mode=='full'){b.style.background='#c4161c';t='FULL ACCESS'+(j.whole_computer?' (whole computer)':'')+' - '+(j.time_left_s==null?'until turned off':Math.floor(j.time_left_s/60)+':'+String(j.time_left_s%60).padStart(2,'0')+' left')+(j.budget?' - '+j.budget:'')}
+else if(j.paused||j.locked){b.style.background='#8a6d00';t=j.paused?'PAUSED':'LOCKED (payment window)'}
+else{b.style.background='#2b7a3d';t='NORMAL - Grok Bot fills, you Submit'}
+document.getElementById('st').textContent=t;document.getElementById('log').textContent=j.events.slice().reverse().join('\\n')}catch(e){}}
+setInterval(st,1000);st();
+document.getElementById('stop').onclick=async()=>{await fetch('/live/stop?k='+encodeURIComponent(k),{method:'POST'});st()};
+</script></body></html>"""
+
+
+def make_handler(controller, token, view_key=None):
     token_b = token.encode()
+    view_b = (view_key or "").encode()
+
+    def view_ok(q):
+        return bool(view_b) and hmac.compare_digest((q.get("k") or "").encode(), view_b)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "SecretCoStudioControl/2"
@@ -661,11 +809,31 @@ def make_handler(controller, token):
                 log.exception("request failed")
                 self._send(500, {"ok": False, "error": f"Something went wrong on Noah's PC: {e}"})
 
-        def do_GET(self):
-            if not self._authed():
+        def _live(self, url, q, method):
+            """Noah's live view: its own view-only key in the link, so it works in a browser."""
+            if not view_ok(q):
+                self._send(401, {"ok": False, "error": "Open the live link from the Studio Control window."})
                 return
+            if url.path == "/live" and method == "GET":
+                self._send(200, LIVE_PAGE.encode(), "text/html; charset=utf-8")
+            elif url.path == "/live/frame.jpg" and method == "GET":
+                self._send(200, controller.live_frame(int(q.get("w", 1280))), "image/jpeg")
+            elif url.path == "/live/status" and method == "GET":
+                self._send(200, controller.live_status())
+            elif url.path == "/live/stop" and method == "POST":
+                controller.stop()
+                self._send(200, {"ok": True})
+            else:
+                self._send(404, {"ok": False})
+
+        def do_GET(self):
             url = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
+            if url.path.startswith("/live"):
+                self._run(lambda: self._live(url, q, "GET"))
+                return
+            if not self._authed():
+                return
 
             def go():
                 if url.path == "/status":
@@ -673,8 +841,11 @@ def make_handler(controller, token):
                 elif url.path == "/windows":
                     self._send(200, {"windows": controller.windows()})
                 elif url.path == "/screenshot":
-                    png, scale, w = controller.screenshot(int(q["window"]), int(q.get("max_width", 1600)))
-                    self._send(200, png, "image/png", {"X-Scale": f"{scale:.6f}", "X-Window-Title": json.dumps(w["title"])})
+                    fmt = q.get("format") if q.get("format") in ("png", "jpeg") else controller.shot_format
+                    img, scale, w = controller.screenshot(int(q["window"]), q.get("max_width"), fmt)
+                    self._send(200, img, "image/" + fmt, {"X-Scale": f"{scale:.6f}", "X-Window-Title": json.dumps(w["title"])})
+                elif url.path == "/items":
+                    self._send(200, controller.items())
                 elif url.path == "/text":
                     self._send(200, controller.window_text(int(q["window"])))
                 elif url.path == "/list":
@@ -688,9 +859,14 @@ def make_handler(controller, token):
             self._run(go)
 
         def do_POST(self):
+            url = urlparse(self.path)
+            path = url.path
+            if path.startswith("/live"):
+                q = {k: v[0] for k, v in parse_qs(url.query).items()}
+                self._run(lambda: self._live(url, q, "POST"))
+                return
             if not self._authed():
                 return
-            path = urlparse(self.path).path
 
             def go():
                 b = self._body()
@@ -708,6 +884,10 @@ def make_handler(controller, token):
                     self._send(200, controller.select(int(b["window"]), b.get("label"), b.get("option"), b.get("at")))
                 elif path == "/batch":
                     self._send(200, controller.batch(b.get("steps"), b.get("shot")))
+                elif path == "/fill-item":
+                    self._send(200, controller.fill_item(b.get("title"), b.get("submit", False)))
+                elif path == "/wait":
+                    self._send(200, controller.wait_for(b.get("window"), b.get("texts"), b.get("change", True), b.get("timeout", 30), b.get("shot", False)))
                 elif path == "/done":
                     self._send(200, controller.mark_done(b.get("title")))
                 else:
@@ -718,7 +898,7 @@ def make_handler(controller, token):
     return Handler
 
 
-def serve(controller, token, host, port):
-    httpd = ThreadingHTTPServer((host, port), make_handler(controller, token))
+def serve(controller, token, host, port, view_key=None):
+    httpd = ThreadingHTTPServer((host, port), make_handler(controller, token, view_key))
     httpd.daemon_threads = True
     return httpd

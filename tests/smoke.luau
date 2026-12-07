@@ -1496,6 +1496,86 @@ end
 check(#q.items == notUploaded and q.items[1].category == "Hair" and q.items[1].creator == "Secret Co", "helper list = every item not uploaded yet")
 check(#httpRequests == 1, "no web requests from Easy mode (only the earlier opt-in market fetch)")
 
+-- Grok Bot mode (off by default): the plugin shares items with Studio Control on this PC only.
+check(easyLabel("Grok Bot mode") ~= nil or inEasy(function(d)
+	return Methods.IsA(d, "TextButton") and string.find(d.Text or "", "Grok Bot mode", 1, true) ~= nil
+end) ~= nil, "Grok Bot mode checkbox shown in step 7")
+check(settingsStore["SecretCoUGCSetup_v1_botMode"] ~= true, "Grok Bot mode is off by default")
+local BotBridge = requireModule(rootScript.Studio.BotBridge)
+local botTarget
+for _, e in Store.listItems() do
+	if e.accessory and Store.getMeta(e.wrapper, "Uploaded") ~= true then
+		botTarget = e
+		break
+	end
+end
+local botCalls = {}
+local fakeHttp = {
+	RequestAsync = function(_, req)
+		table.insert(botCalls, req)
+		local body = '{"commands":[]}'
+		if string.find(req.Url, "/plugin/sync", 1, true) and #botCalls == 1 then
+			body = serde.encode("json", { commands = { { id = 1, op = "prep", title = botTarget.accessory.Name } } })
+		elseif string.find(req.Url, "/plugin/sync", 1, true) and #botCalls == 3 then
+			body = serde.encode("json", { commands = { { id = 2, op = "mark_uploaded", title = botTarget.accessory.Name } } })
+		end
+		return { Success = true, StatusCode = 200, Body = body }
+	end,
+	JSONDecode = HttpService.JSONDecode,
+	JSONEncode = HttpService.JSONEncode,
+}
+local botStatus
+local bot = BotBridge.new({
+	settings = function()
+		return { typeKey = "Hair", uploadGroupName = "Secret Co", uploadGroupId = 14116203 }
+	end,
+	limits = function()
+		return requireModule(rootScript.Core.Constants).Limits
+	end,
+	fitFor = function(acc)
+		return requireModule(rootScript.UI.Tabs.UploadTab).deriveSettings(acc, { typeKey = "Hair", attachment = "HairAttachment", bodyScale = "Classic" })
+	end,
+	onStatus = function(c)
+		botStatus = c
+	end,
+	http = fakeHttp,
+})
+botTarget.accessory.Handle.Anchored = true
+selection = {}
+check(bot:tick() == true and botStatus == true, "Grok Bot mode connects to Studio Control")
+check(string.sub(botCalls[1].Url, 1, 22) == "http://localhost:8766/", "Grok Bot mode only talks to this PC")
+local sent = serde.decode("json", botCalls[1].Body)
+local sentItem
+for _, it in sent.items do
+	if it.title == botTarget.accessory.Name then
+		sentItem = it
+	end
+end
+check(sentItem ~= nil and sentItem.category == "Hair" and sentItem.creator == "Secret Co", "Grok Bot mode shares title / Hair / Secret Co")
+local res1 = serde.decode("json", botCalls[2].Body)
+check(string.find(botCalls[2].Url, "/plugin/result", 1, true) ~= nil and res1.id == 1, "prep result posted back")
+check(botTarget.accessory.Handle.Anchored == false, "prep turns Anchored off")
+check(not string.find(tostring(res1.message), "hit an error", 1, true), "prep runs without errors: " .. tostring(res1.message))
+if res1.ok then
+	check(Store.accessoryFrom(selection[1]) == botTarget.accessory, "prep selects the item when Ready")
+else
+	check(type(res1.message) == "string" and string.find(res1.message, "Needs fixing", 1, true) ~= nil, "prep explains what needs fixing")
+end
+bot:tick()
+check(Store.getMeta(botTarget.wrapper, "Uploaded") == true, "mark_uploaded marks the item uploaded")
+local before = #botCalls
+local deadHttp = {
+	RequestAsync = function()
+		error("connection refused")
+	end,
+	JSONDecode = HttpService.JSONDecode,
+	JSONEncode = HttpService.JSONEncode,
+}
+bot.http = deadHttp
+check(bot:tick() == false and botStatus == false, "no Studio Control = not connected, no error")
+check(#botCalls == before and #httpRequests == 1, "Grok Bot mode off = no web requests from the plugin")
+Store.setMeta(botTarget.wrapper, "Uploaded", nil)
+
 -- FBX + selected hair
 pickResults.mesh = fakeFile("bob.fbx", "fbx-bytes")
 clickEasy("Pick hair mesh")

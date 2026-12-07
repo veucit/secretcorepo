@@ -22,6 +22,17 @@ DEFAULTS = {
     "full_access_hard_blocks": {"prices_and_sales": True, "buy_robux_premium": True, "delete": True},
     # Counted against a Full Access Robux budget when the fee can't be read from the window.
     "assumed_upload_fee_robux": 750,
+    # Full Access dialog: is "whole computer" ticked when it opens?
+    "full_access_whole_computer_default": True,
+    # Screenshots for Grok Bot: JPEG at 1000 px wide is plenty to read the form and much cheaper.
+    "screenshot_format": "jpeg",
+    "screenshot_max_width": 1000,
+    # The plugin's Grok Bot mode talks to Studio Control here (this PC only).
+    "bridge_port": 8766,
+    # Noah's live view link uses this view-only key (made automatically).
+    "view_key": "",
+    # fill-item's field labels / button names, if Studio's window uses other words (see fillitem.py).
+    "fill_recipe": None,
 }
 
 TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
@@ -39,6 +50,8 @@ def load(path):
                 s[k] = v
     if not s.get("key") or len(s["key"]) < 24:
         s["key"] = secrets.token_urlsafe(32)
+    if not s.get("view_key") or len(s["view_key"]) < 16 or s["view_key"] == s["key"]:
+        s["view_key"] = secrets.token_urlsafe(18)
     save(path, s)
     return s
 

@@ -26,12 +26,16 @@ that, only when you turn it on.
 1. Open Studio and run the plugin's **Make everything**.
 2. Double-click **run.bat**. The control window shows the **Address** and **Key**, and lists
    every action the AI takes.
-3. In the plugin click **Copy list for the helper**, press **Ctrl+C**, then click **Load upload
-   list**. The AI can now read the titles and descriptions.
+3. In the plugin (Easy mode, step 7) tick **Grok Bot mode**. The control window says
+   **plugin connected**. Grok Bot can now read every item (title, description, Ready / Needs fix)
+   as text and ask the plugin to clean and select an item. The first time, Studio may ask whether
+   the plugin may use **localhost**; click **Allow**. Everything stays on this PC.
+   (Without Grok Bot mode: click **Copy list for the helper**, press **Ctrl+C**, then click
+   **Load upload list**.)
 4. The first time only, paste the prompt from **GROK_BOT_PROMPT.md** into Grok Bot, with the
    Address and Key filled in.
-5. Watch the first few items. When Grok Bot says an item is ready, check it and click
-   **Submit** yourself.
+5. Click **Open** next to the live view link to watch your screen in a browser while Grok Bot works, with a STOP
+   button. When Grok Bot says an item is ready, check it and click **Submit** yourself.
 
 ## The control window
 
@@ -40,6 +44,9 @@ that, only when you turn it on.
 - **Pause / Resume.** Resume also unlocks after a payment window was seen.
 - **Load upload list:** after **Copy list for the helper** in the plugin.
 - **Address / Key** with Copy buttons, and **Make a new key** (the old one stops working).
+- **Live view:** a link that shows your screen, updating a few times a second, with the status
+  and a STOP button. It works on your phone too if it's on your Tailscale. It has its own view-only
+  key: it can't control anything except STOP. **The link is for you only**; don't give it to Grok Bot.
 - **Live log** of everything Grok Bot does.
 
 | Hotkey | |
@@ -59,9 +66,17 @@ no way to turn it on.
 3. Type **FULL ACCESS**. The banner turns **red** and shows the time left and budget used.
 
 While it's on, Grok Bot can click Submit, OK and Confirm, press Enter, and pay upload fees.
+`fill-item --submit` does a whole upload in one go: fill, Submit, confirm the fee, wait for
+success, then mark the item uploaded.
+
+**Whole computer** (ticked by default in the dialog): Grok Bot can see and click **any app and the
+whole screen**, not just Studio, and press Windows keys and Alt+Tab. **Close anything private
+first** (banking, email, messages, password manager), because it can see whatever is on screen.
+Untick it to keep Grok Bot inside Studio. Ctrl+Alt+Delete and the hard blocks below stay blocked
+either way.
 - **Still blocked:** prices and sales, buying Robux or Premium (those screens also lock it), and
   deleting anything. To allow one, change it to `false` under `full_access_hard_blocks` in
-  `control_settings.json`. Windows keys and leaving Studio are blocked always.
+  `control_settings.json`. Without "whole computer", Windows keys and leaving Studio stay blocked.
 - **Budget:** each Submit/Pay/Confirm click starts an upload, and clicks within 90 seconds count
   as the same one. The fee is read from Studio's window; if it can't be read, it counts
   **750 Robux** (`assumed_upload_fee_robux`). It refuses an upload that would go over the budget,
@@ -71,14 +86,25 @@ While it's on, Grok Bot can click Submit, OK and Confirm, press Enter, and pay u
 - **Log:** every Full Access action is written to `full_access_log.jsonl` (time, action, window,
   button clicked, Robux counted), with a small screenshot in `full_access_shots/`.
 
+## Using less of Grok Bot's usage
+
+- `items` and `text` return **text**, which costs far less than looking at pictures.
+- `fill-item "Title"` does the whole form in **one** command, with no screenshots.
+- `wait` waits for the screen to change or for some text to appear, without the AI looking again
+  and again.
+- Screenshots are small JPEGs (1000 px wide; `screenshot_max_width` in `control_settings.json`).
+
 ## Good to know
 
 - **Who can control Studio:** anyone with **both** the key **and** access to your Tailscale
   network. Never post the key anywhere. Turn it off (Ctrl+Alt+X) when you're not using it.
-- **Studio only:** it brings the Studio window to the front before every click or keypress,
+- **Studio only (Normal mode):** it brings the Studio window to the front before every click or keypress,
   and refuses to click where another app is on top. Screenshots capture just that window's
   contents, even if something covers it.
 - **Long dropdowns** are picked by name through Windows. If that fails, it reads the list on
   screen using Windows OCR (installed by install.bat when possible).
+- **If fill-item can't find a box:** Studio's window may use other words. Run `studioctl text`
+  to see its labels, and put them in `fill_recipe` in `control_settings.json` (the defaults are in
+  `studiocontrol/fillitem.py`).
 - **Settings:** `control_settings.json` holds the port, hotkeys, key and the blocked words.
   `control.log` records everything the AI did. `test.bat` runs the self-tests.

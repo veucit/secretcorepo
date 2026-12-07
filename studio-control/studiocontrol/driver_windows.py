@@ -87,6 +87,31 @@ class WindowsDriver:
         win32gui.EnumWindows(visit, None)
         return out
 
+    def all_windows(self):
+        """Every visible window with a title (whole-computer Full Access)."""
+        out = []
+        fg = self.foreground_id()
+        pids = self._studio_pids()
+
+        def visit(hwnd, _):
+            if not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd):
+                return True
+            title = win32gui.GetWindowText(hwnd)
+            l, t, r, b = win32gui.GetWindowRect(hwnd)
+            if not title or r - l < 40 or b - t < 30:
+                return True
+            out.append({"id": int(hwnd), "title": title, "rect": [l, t, r, b], "foreground": hwnd == fg,
+                        "studio": self._pid(hwnd) in pids})
+            return True
+
+        win32gui.EnumWindows(visit, None)
+        return out
+
+    def screen_rect(self):
+        u = ctypes.windll.user32
+        x, y = u.GetSystemMetrics(76), u.GetSystemMetrics(77)
+        return [x, y, x + u.GetSystemMetrics(78), y + u.GetSystemMetrics(79)]
+
     def root_at(self, x, y):
         try:
             h = win32gui.WindowFromPoint((int(x), int(y)))
@@ -130,7 +155,7 @@ class WindowsDriver:
                 win32gui.ShowWindow(window_id, win32con.SW_RESTORE)
             HwndWrapper(window_id).set_focus()
             time.sleep(0.2)
-            return self.studio_in_front()
+            return self.foreground_id() == window_id
         except Exception:  # noqa: BLE001
             return False
 
@@ -183,23 +208,39 @@ class WindowsDriver:
             return None
         return img
 
-    def capture(self, window_id, rect, max_width):
+    def capture(self, window_id, rect, max_width, fmt="png"):
         img = None
-        try:
-            img = self._print_window(window_id, rect)
-        except Exception:  # noqa: BLE001
-            img = None
-        if img is None:  # fall back to the screen, with the window brought to the front first
-            if self.foreground_id() != window_id:
-                self.focus(window_id)
+        if window_id:
+            try:
+                img = self._print_window(window_id, rect)
+            except Exception:  # noqa: BLE001
+                img = None
+            if img is None and self.foreground_id() != window_id:
+                self.focus(window_id)  # fall back to the screen, with the window in front
+        if img is None:
             img = ImageGrab.grab(bbox=tuple(rect), all_screens=True)
         scale = 1.0
         if img.width > max_width:
             scale = max_width / img.width
             img = img.resize((max_width, max(1, round(img.height * scale))))
         buf = io.BytesIO()
-        img.save(buf, "PNG", optimize=True)
+        if fmt == "jpeg":
+            img.convert("RGB").save(buf, "JPEG", quality=72, optimize=True)
+        else:
+            img.save(buf, "PNG", optimize=True)
         return buf.getvalue(), scale
+
+    def signature(self, window_id, rect):
+        """A tiny greyscale thumbnail, to notice when a window changes (for `wait`)."""
+        img = None
+        try:
+            img = self._print_window(window_id, rect) if window_id else None
+        except Exception:  # noqa: BLE001
+            img = None
+        if img is None:
+            img = ImageGrab.grab(bbox=tuple(rect), all_screens=True)
+        small = img.convert("L").resize((48, 32))
+        return bytes(v // 16 for v in small.tobytes())  # coarse, so a blinking cursor doesn't count
 
     # UI Automation ---------------------------------------------------------------------------
     def window_elements(self, window_id, limit=1500):
@@ -292,6 +333,97 @@ class WindowsDriver:
             except Exception:  # noqa: BLE001
                 pass
             return {"chosen": hit.element_info.name}
+        except Exception:  # noqa: BLE001
+            return None
+
+    # fill-item helpers ------------------------------------------------------------------------
+    def _main_window(self):
+        wins = self.studio_windows()
+        if not wins:
+            return None
+        return max(wins, key=lambda w: (w["rect"][2] - w["rect"][0]) * (w["rect"][3] - w["rect"][1]))
+
+    def explorer_selected(self):
+        """Screen rect of the selected row in Studio's Explorer, or None."""
+        main = self._main_window()
+        if not main:
+            return None
+        try:
+            win = self.desk.window(handle=main["id"])
+            for tree in win.descendants(control_type="Tree"):
+                for item in tree.descendants(control_type="TreeItem"):
+                    try:
+                        if item.is_selected():
+                            r = item.rectangle()
+                            if r.width() > 0 and r.height() > 0:
+                                return [r.left, r.top, r.right, r.bottom]
+                    except Exception:  # noqa: BLE001
+                        continue
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+
+    def find_menu_item(self, prefixes):
+        """Screen rect of an open context-menu item starting with one of `prefixes`."""
+        want = [p.lower() for p in prefixes]
+        main = self._main_window()
+        for w in self.studio_windows():
+            if main and w["id"] == main["id"]:
+                continue
+            try:
+                for mi in self.desk.window(handle=w["id"]).descendants(control_type="MenuItem"):
+                    name = (mi.element_info.name or "").strip().lower()
+                    if any(name.startswith(p) for p in want):
+                        r = mi.rectangle()
+                        return [r.left, r.top, r.right, r.bottom]
+            except Exception:  # noqa: BLE001
+                continue
+        return None
+
+    def _labelled(self, win, ctype, labels):
+        want = [lb.strip().lower() for lb in labels]
+        ctrls = win.descendants(control_type=ctype)
+        for c in ctrls:  # named after the label
+            n = (c.element_info.name or "").strip().lower()
+            if any(n == w or n.startswith(w) for w in want):
+                return c
+        if ctype == "Button":
+            return None
+        texts = [t for t in win.descendants(control_type="Text")
+                 if any((t.element_info.name or "").strip().lower().startswith(w) for w in want)]
+        best, best_d = None, None
+        for t in texts:
+            lr = t.rectangle()
+            for c in ctrls:
+                cr = c.rectangle()
+                if cr.top + 5 < lr.top:
+                    continue
+                d = abs(cr.left - lr.left) + abs(cr.top - lr.top)
+                if best_d is None or d < best_d:
+                    best, best_d = c, d
+        return best
+
+    _TYPES = {"edit": "Edit", "combo": "ComboBox", "button": "Button"}
+
+    def find_control(self, window_id, kind, labels):
+        try:
+            c = self._labelled(self.desk.window(handle=window_id), self._TYPES[kind], labels)
+            if c is None:
+                return None
+            r = c.rectangle()
+            return {"rect": [r.left, r.top, r.right, r.bottom], "name": c.element_info.name or ""}
+        except Exception:  # noqa: BLE001
+            return None
+
+    def control_value(self, window_id, kind, labels):
+        try:
+            c = self._labelled(self.desk.window(handle=window_id), self._TYPES[kind], labels)
+            if c is None:
+                return None
+            try:
+                return c.iface_value.CurrentValue
+            except Exception:  # noqa: BLE001
+                return c.window_text()
         except Exception:  # noqa: BLE001
             return None
 

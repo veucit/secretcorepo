@@ -57,7 +57,11 @@ The plugin opens on one simple screen. Everything else is under **Advanced tools
    selected for Ctrl+C. **Copy list for the helper** makes the list the
    [Windows upload helper](helper/README.md) reads. The same list also feeds
    [Studio Control](studio-control/README.md), which lets an AI agent such as Grok Bot see and
-   click Studio over Tailscale. It fills the form and never clicks Submit, pays, or deletes anything.
+   click Studio over Tailscale. It fills the form and never clicks Submit, pays, or deletes anything
+   unless you turn on its Full Access yourself. **Grok Bot mode** (a tick box in this step, off by
+   default) lets Studio Control on this PC (localhost only) read every item and its Ready / Needs
+   fix status as text, and ask the plugin to clean, select or mark an item uploaded. Each of those
+   is one undo step.
 
 First run needs no settings: Hair, HairAttachment, Classic body scale, Wolfcut, and the Secret Co
 name/description templates are the defaults. Uploads in Easy mode are real assets you own (meshes
@@ -311,10 +315,10 @@ Tools (pinned in `rokit.toml`): Rojo 7.7.1, Lune 0.11.2, Selene 0.33.0.
 ./scripts/build.sh     # -> build/SecretCoUGCSetup.rbxmx and .rbxm
 ./scripts/test.sh      # selene lint + unit tests + end-to-end smoke test
 cd helper && python3 -m unittest discover -s tests -t .   # Windows helper logic (29 tests, any OS)
-cd studio-control && python3 -m unittest discover -s tests -t .   # Studio Control rules + HTTP + client (53 tests, any OS)
+cd studio-control && python3 -m unittest discover -s tests -t .   # Studio Control rules + HTTP + client (72 tests, any OS)
 ```
 
-- **Unit tests** (`tests/*.spec.luau`, 186 tests, including the PNG decoder checked against
+- **Unit tests** (`tests/*.spec.luau`, 187 tests, including the PNG decoder checked against
   Pillow, the OBJ parser, plain-English messages and the helper list): the pure modules in `src/Core`, which are bounds math,
   fitting, name templating and sanitizing, color list parsing, validation rules, checklist/export,
   presets, thumbnail camera math, **color difference (CIEDE2000 against Sharma et al.'s published test
@@ -322,7 +326,7 @@ cd studio-control && python3 -m unittest discover -s tests -t .   # Studio Contr
   the description writer, hair-type placement, clipping analysis, break-even math, ID parsing/CSV and the
   market parser**. They use a small TestEZ-compatible runner (`tests/TestEZLite.luau`)
   so they run under Lune without Studio.
-- **Smoke test** (`tests/smoke.luau`, 150 checks, including Easy mode: pick → Make everything →
+- **Smoke test** (`tests/smoke.luau`, 165 checks, including Easy mode: pick → Make everything →
   results → Fix everything → tweak/remember → preview → next item → helper list → FBX path → mode switch): loads the *built* `.rbxm`, runs every module against a
   mocked Studio API, and clicks through the whole workflow in the real UI. The steps are import, master,
   fit, preview, recolors, thumbnail, validate, select next, mark uploaded, export, presets, legacy mode,
@@ -420,7 +424,8 @@ Dec 2026. The pages used were `avatar/rigid-accessories/specifications.md`,
     Roblox window decides between control detection and the screenshot fallback.
 18. **Studio Control:** check that Windows names Studio's buttons (a Submit click must come back
     REFUSED). If it doesn't, mark Submit with Ctrl+Alt+B. Also check that screenshots and clicks
-    line up at your display scaling.
+    line up at your display scaling, and that `fill-item` finds the Save to Roblox fields (if not,
+    set `fill_recipe` from what `studioctl text` shows).
 
 ## Limitations
 

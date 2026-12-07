@@ -1,0 +1,124 @@
+"""Bridge between the Studio plugin's "Grok Bot mode" and Studio Control.
+
+Local only: it listens on 127.0.0.1 (this PC), never on Tailscale, and has no screen access.
+The plugin polls it about once a second:
+
+  POST /plugin/sync    {"items": [...], "selected": "Title"|null}
+       -> {"commands": [{"id": 1, "op": "select"|"prep"|"mark_uploaded", "title": "..."}]}
+  POST /plugin/result  {"id": 1, "ok": true, "message": "...", "item": {...}?}
+
+Studio Control uses it so Grok Bot can see every item's status and problems as cheap text,
+and so fill-item can select the right item in Studio before opening Save to Roblox.
+"""
+
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PLUGIN_TIMEOUT = 5.0  # seconds without a sync = plugin not connected
+
+
+class Bridge:
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.items = []
+        self.selected = None
+        self.last_sync = None
+        self._next_id = 1
+        self._pending = []
+        self._results = {}
+        self._cv = threading.Condition()
+
+    def connected(self):
+        return self.last_sync is not None and self.clock() - self.last_sync < PLUGIN_TIMEOUT
+
+    # plugin side --------------------------------------------------------------------------
+    def sync(self, data):
+        with self._cv:
+            items = data.get("items")
+            if isinstance(items, list):
+                self.items = [i for i in items if isinstance(i, dict)][:500]
+            self.selected = data.get("selected")
+            self.last_sync = self.clock()
+            cmds, self._pending = self._pending, []
+            self._cv.notify_all()
+            return {"commands": cmds}
+
+    def result(self, data):
+        with self._cv:
+            self._results[data.get("id")] = data
+            self._cv.notify_all()
+        return {"ok": True}
+
+    # Studio Control side --------------------------------------------------------------------
+    def command(self, op, title, timeout=8.0, wait=None):
+        """Queue a command for the plugin and wait for its answer. Returns the result dict."""
+        if not self.connected():
+            return {"ok": False, "message": "The plugin's Grok Bot mode isn't on (Studio > Secret Co UGC Setup > Grok Bot mode)."}
+        with self._cv:
+            cid = self._next_id
+            self._next_id += 1
+            self._pending.append({"id": cid, "op": op, "title": title})
+            end = self.clock() + timeout
+            while cid not in self._results:
+                left = end - self.clock()
+                if left <= 0:
+                    self._pending = [c for c in self._pending if c["id"] != cid]
+                    return {"ok": False, "message": "The plugin didn't answer in time. Is Studio busy?"}
+                (wait or self._cv.wait)(min(left, 0.5))
+            return self._results.pop(cid)
+
+    def find(self, title):
+        t = (title or "").strip().lower()
+        return next((i for i in self.items if (i.get("title") or "").strip().lower() == t), None)
+
+
+def make_handler(bridge):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "SecretCoBridge/1"
+
+        def log_message(self, fmt, *args):
+            pass
+
+        def _send(self, status, body):
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            if self.client_address[0] not in ("127.0.0.1", "::1"):
+                self._send(403, {"error": "local only"})
+                return
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > 2 * 1024 * 1024:
+                self._send(413, {"error": "too big"})
+                return
+            try:
+                data = json.loads(self.rfile.read(n) or b"{}")
+            except ValueError:
+                self._send(400, {"error": "bad json"})
+                return
+            if self.path == "/plugin/sync":
+                self._send(200, bridge.sync(data))
+            elif self.path == "/plugin/result":
+                self._send(200, bridge.result(data))
+            else:
+                self._send(404, {"error": "unknown"})
+
+        def do_GET(self):
+            if self.path == "/plugin/ping":
+                self._send(200, {"ok": True, "app": "Secret Co Studio Control"})
+            else:
+                self._send(404, {"error": "unknown"})
+
+    return Handler
+
+
+def serve(bridge, port):
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(bridge))
+    httpd.daemon_threads = True
+    return httpd

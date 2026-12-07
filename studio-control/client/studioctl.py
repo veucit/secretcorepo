@@ -6,8 +6,18 @@ Runs on the AI's Linux computer. Python 3.8+, no extra packages.
   studioctl setup http://100.x.y.z:8765 KEY   save the address and key (once)
   studioctl status                           rules, pause/lock state, Studio's windows
   studioctl windows                          list Studio's windows (id, title, size)
-  studioctl shot [--window ID] [--max-width 1600]
-                                             screenshot -> prints the PNG path; open it to look
+CHEAPEST WAY TO WORK: `items` (text), then `fill-item "Title"` - it does the whole form on Noah's
+PC and answers in one line. Use `text` before `shot`; screenshots cost the most.
+
+  studioctl items                            every item: title, status (Ready / Needs fix), problems
+  studioctl fill-item "Title" [--submit] [--shot]
+                                             fill that item's whole Save to Roblox form on the PC.
+                                             --submit only works in Full Access (Noah turns it on).
+  studioctl wait [--window ID] [--text "uploaded" --text "error" ...] [--no-change] [--timeout 60] [--shot]
+                                             wait until the window changes / a text appears / a new
+                                             window opens, instead of taking screenshots over and over
+  studioctl shot [--window ID] [--max-width 1000] [--png]
+                                             screenshot (JPEG, 1000 px by default) -> prints the path
   studioctl click X Y [--window ID] [--right] [--double]
                                              X Y = pixels in the latest screenshot of that window
   studioctl scroll X Y CLICKS [--window ID]  negative CLICKS scrolls down
@@ -121,6 +131,24 @@ def pick_window(conf, url, key, given):
     return max(wins, key=lambda w: (w["rect"][2] - w["rect"][0]) * (w["rect"][3] - w["rect"][1]))["id"]
 
 
+def save_shot(conf, r):
+    """Save the screenshot a batch / fill-item / wait answer carries; print its path."""
+    shot_r = r.get("screenshot")
+    if shot_r:
+        os.makedirs(SHOTS, exist_ok=True)
+        b64 = shot_r.get("jpeg_base64") or shot_r.get("png_base64")
+        ext = "jpg" if shot_r.get("jpeg_base64") else "png"
+        path = os.path.join(SHOTS, f"studio-{shot_r['window']}-{int(time.time() * 1000)}.{ext}")
+        with open(path, "wb") as f:
+            f.write(base64.b64decode(b64))
+        conf["window"] = shot_r["window"]
+        save_conf(conf)
+        print(path)
+        print(f"window {shot_r['window']} \"{shot_r['title']}\" (scale {shot_r['scale']:.4f})")
+    elif r.get("screenshot_error"):
+        print("no screenshot: " + r["screenshot_error"])
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="studioctl", description="Control Roblox Studio on Noah's PC (safely).")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -131,7 +159,19 @@ def main(argv=None):
     sub.add_parser("windows")
     p = sub.add_parser("shot")
     p.add_argument("--window", type=int)
-    p.add_argument("--max-width", type=int, default=1600)
+    p.add_argument("--max-width", type=int)
+    p.add_argument("--png", action="store_true", help="PNG instead of JPEG (bigger)")
+    sub.add_parser("items")
+    p = sub.add_parser("fill-item")
+    p.add_argument("title")
+    p.add_argument("--submit", action="store_true")
+    p.add_argument("--shot", action="store_true", help="also take one screenshot at the end")
+    p = sub.add_parser("wait")
+    p.add_argument("--window", type=int)
+    p.add_argument("--text", action="append", default=[])
+    p.add_argument("--no-change", action="store_true", help="don't stop just because the window changed")
+    p.add_argument("--timeout", type=float, default=30)
+    p.add_argument("--shot", action="store_true")
     p = sub.add_parser("click")
     p.add_argument("x", type=float)
     p.add_argument("y", type=float)
@@ -162,7 +202,7 @@ def main(argv=None):
     p = sub.add_parser("batch")
     p.add_argument("file")
     p.add_argument("--shot-window", type=int)
-    p.add_argument("--max-width", type=int, default=1600)
+    p.add_argument("--max-width", type=int)
     sub.add_parser("list")
     p = sub.add_parser("done")
     p.add_argument("title")
@@ -186,9 +226,11 @@ def main(argv=None):
                 print(f"{w['id']}\t{r[2] - r[0]}x{r[3] - r[1]}\t{'FRONT' if w['foreground'] else '     '}\t{w['title']}")
         elif a.cmd == "shot":
             wid = pick_window(conf, url, key, a.window)
-            _, headers, png = call(url, key, "GET", f"/screenshot?window={wid}&max_width={a.max_width}")
+            q = f"/screenshot?window={wid}" + (f"&max_width={a.max_width}" if a.max_width else "") + ("&format=png" if a.png else "")
+            _, headers, png = call(url, key, "GET", q)
             os.makedirs(SHOTS, exist_ok=True)
-            path = os.path.join(SHOTS, f"studio-{wid}-{int(time.time() * 1000)}.png")
+            ext = "png" if png[:4] == b"\x89PNG" else "jpg"
+            path = os.path.join(SHOTS, f"studio-{wid}-{int(time.time() * 1000)}.{ext}")
             with open(path, "wb") as f:
                 f.write(png)
             conf["window"] = wid
@@ -248,7 +290,8 @@ def main(argv=None):
             shot = {} if isinstance(data, list) else dict(data.get("shot") or {})
             if a.shot_window is not None:
                 shot["window"] = a.shot_window
-            shot.setdefault("max_width", a.max_width)
+            if a.max_width:
+                shot["max_width"] = a.max_width
             if "window" not in shot and conf.get("window") is not None:
                 shot["window"] = conf["window"]
             for st in steps or []:
@@ -258,20 +301,42 @@ def main(argv=None):
             for res in r["results"]:
                 extra = res.get("refused") or res.get("error") or (f"\"{res['clicked']}\"" if res.get("clicked") else "") or res.get("chosen") or ""
                 print(f"step {res['step']:>2} {res['action']:<7} {'ok' if res.get('ok') else 'STOPPED'} {extra}")
-            shot_r = r.get("screenshot")
-            if shot_r:
-                os.makedirs(SHOTS, exist_ok=True)
-                path = os.path.join(SHOTS, f"studio-{shot_r['window']}-{int(time.time() * 1000)}.png")
-                with open(path, "wb") as f:
-                    f.write(base64.b64decode(shot_r["png_base64"]))
-                conf["window"] = shot_r["window"]
-                save_conf(conf)
-                print(path)
-                print(f"window {shot_r['window']} \"{shot_r['title']}\" (scale {shot_r['scale']:.4f})")
-            elif r.get("screenshot_error"):
-                print("no screenshot: " + r["screenshot_error"])
+            save_shot(conf, r)
             if not r["ok"]:
                 return 2
+        elif a.cmd == "items":
+            r = get_json(url, key, "/items")
+            print(f"source: {r['source']}" + (f" - selected: {r['selected']}" if r.get("selected") else ""))
+            for it in r["items"]:
+                status = it.get("status") or ("done" if it.get("done") else "?")
+                if it.get("uploaded") or it.get("done"):
+                    status = "UPLOADED"
+                print(f"- {it.get('title')} [{status}]")
+                for p in it.get("problems") or []:
+                    print(f"    ! {p}")
+        elif a.cmd == "fill-item":
+            r = post(url, key, "/fill-item", {"title": a.title, "submit": a.submit})
+            print(("OK " if r["ok"] else "STOPPED ") + f"({r['stage']}): {r['message']}")
+            for p in r.get("problems") or []:
+                print("  problem: " + p)
+            for t in r.get("texts") or []:
+                print("  studio says: " + t)
+            if a.shot:
+                wid = r.get("window") or conf.get("window")
+                if wid:
+                    _, _, img = call(url, key, "GET", f"/screenshot?window={wid}&format=jpeg")
+                    save_shot(conf, {"screenshot": {"window": wid, "title": "", "scale": 0.0,
+                                                    "jpeg_base64": base64.b64encode(img).decode()}})
+            if not r["ok"]:
+                return 2
+        elif a.cmd == "wait":
+            body = {"texts": a.text, "change": not a.no_change, "timeout": a.timeout, "shot": a.shot}
+            wid = a.window if a.window is not None else conf.get("window")
+            if wid is not None:
+                body["window"] = wid
+            r = post(url, key, "/wait", body)
+            print(f"{r['reason']} after {r['waited_s']:.1f}s" + (f": {r['matched']}" if r.get("matched") else ""))
+            save_shot(conf, r)
         elif a.cmd == "list":
             print(json.dumps(get_json(url, key, "/list"), indent=2, ensure_ascii=False))
         elif a.cmd == "done":

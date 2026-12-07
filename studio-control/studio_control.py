@@ -19,6 +19,7 @@ from tkinter import messagebox
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+from studiocontrol import bridge as bridge_mod  # noqa: E402
 from studiocontrol import netconfig  # noqa: E402
 from studiocontrol.server import FULL_ACCESS_PHRASE, Controller, serve  # noqa: E402
 
@@ -58,6 +59,13 @@ class App:
         self.events = thread_queue.Queue()
         self.driver = WindowsDriver()
         self.ctl = Controller(self.driver, self.s, state_dir=HERE, on_event=self._event)
+        self.bridge = bridge_mod.Bridge()
+        self.ctl.bridge = self.bridge
+        try:
+            bsrv = bridge_mod.serve(self.bridge, int(self.s["bridge_port"]))
+            threading.Thread(target=bsrv.serve_forever, daemon=True).start()
+        except OSError as e:
+            self._event(f"Plugin bridge couldn't start on port {self.s['bridge_port']} ({e}). Grok Bot mode in the plugin won't connect.")
         self.httpd = None
         self._start_server()
 
@@ -68,7 +76,7 @@ class App:
 
         self.root = tk.Tk()
         self.root.title("Secret Co Studio Control")
-        self.root.geometry("560x640")
+        self.root.geometry("580x760")
         self.root.attributes("-topmost", True)
         self.root.protocol("WM_DELETE_WINDOW", kill_now)
         self._build()
@@ -79,7 +87,7 @@ class App:
     def _start_server(self):
         if self.httpd:
             self.httpd.shutdown()
-        self.httpd = serve(self.ctl, self.s["key"], self.host, int(self.s["port"]))
+        self.httpd = serve(self.ctl, self.s["key"], self.host, int(self.s["port"]), self.s["view_key"])
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
     def _event(self, text):
@@ -120,6 +128,17 @@ class App:
             e.pack(side="left", expand=True, fill="x")
             tk.Button(line, text="Copy", command=lambda v=var: self.pyperclip.copy(v.get())).pack(side="left", padx=4)
         tk.Button(conn, text="Make a new key (the old one stops working)", command=self.new_key).pack(anchor="e", padx=6, pady=4)
+
+        live = tk.LabelFrame(r, text="Live view for you (phone or browser on your Tailscale network)")
+        live.pack(fill="x", padx=10, pady=(0, 6))
+        self.live_var = tk.StringVar()
+        line = tk.Frame(live)
+        line.pack(fill="x", padx=6, pady=4)
+        tk.Entry(line, textvariable=self.live_var, state="readonly").pack(side="left", expand=True, fill="x")
+        tk.Button(line, text="Copy", command=lambda: self.pyperclip.copy(self.live_var.get())).pack(side="left", padx=4)
+        tk.Button(line, text="Open", command=lambda: __import__("webbrowser").open(self.live_var.get())).pack(side="left")
+        tk.Label(live, text="Shows your whole screen live, the mode and what Grok Bot did, with a STOP button. Don't give this link to Grok Bot.",
+                 fg="#555", wraplength=520, justify="left").pack(anchor="w", padx=6, pady=(0, 4))
         self._show_connection()
 
         tk.Label(r, text="What Grok Bot does (newest at the bottom):", anchor="w").pack(fill="x", padx=10)
@@ -129,6 +148,8 @@ class App:
     def _show_connection(self):
         self.addr_var.set(f"http://{self.host}:{self.s['port']}")
         self.key_var.set(self.s["key"])
+        if hasattr(self, "live_var"):
+            self.live_var.set(f"http://{self.host}:{self.s['port']}/live?k={self.s['view_key']}")
 
     def _loop(self):
         self.ctl.tick()
@@ -146,7 +167,8 @@ class App:
             left = c.time_left()
             when = "until you turn it off" if left is None else f"{left // 60}:{left % 60:02d} left"
             b = c.budget_text()
-            self.banner.config(bg=RED, text=f"FULL ACCESS ON - Grok Bot can click Submit and spend Robux\n{when}" + (f"  ·  budget {b}" if b else ""))
+            scope = "see and click ANYTHING on this computer" if c.whole else "click Submit and spend Robux"
+            self.banner.config(bg=RED, text=f"FULL ACCESS ON - Grok Bot can {scope}\n{when}" + (f"  ·  budget {b}" if b else ""))
             self.full_btn.config(text="Turn OFF Full Access", command=lambda: c.end_full("turned off by Noah"))
         else:
             if c.paused:
@@ -154,7 +176,8 @@ class App:
             elif c.locked:
                 self.banner.config(bg="#8a6d00", text="LOCKED - a payment window was seen. Deal with it, then Resume.")
             else:
-                self.banner.config(bg=GREEN, text="NORMAL - Grok Bot fills forms; YOU click Submit")
+                plug = "plugin connected" if self.bridge.connected() else "plugin's Grok Bot mode is off"
+                self.banner.config(bg=GREEN, text=f"NORMAL - Grok Bot fills forms; YOU click Submit\n({plug})")
             self.full_btn.config(text="Turn on Full Access…", command=self.full_dialog)
         self.pause_btn.config(text="Resume" if (c.paused or c.locked) else "Pause")
         self.root.after(500, self._loop)
@@ -193,6 +216,11 @@ class App:
                  text=("Still blocked: " + ", ".join(kept) + "." if kept else "No hard blocks are on!")
                  + " (Change in control_settings.json → full_access_hard_blocks.)").pack(padx=16, pady=(6, 0), anchor="w")
 
+        whole = tk.BooleanVar(value=bool(self.s.get("full_access_whole_computer_default", True)))
+        tk.Checkbutton(d, variable=whole, wraplength=420, justify="left", fg=RED,
+                       text="Whole computer: Grok Bot can see and click EVERY app and window (browser, Discord, "
+                            "files...), not just Studio. Close anything private (banking, passwords, email) first.").pack(padx=16, pady=(8, 0), anchor="w")
+
         tk.Label(d, text="Time limit", font=("Segoe UI", 10, "bold")).pack(padx=16, pady=(10, 0), anchor="w")
         minutes = tk.StringVar(value="60")
         for text, val in (("15 minutes", "15"), ("1 hour", "60"), ("Until I turn it off", "off")):
@@ -225,7 +253,8 @@ class App:
 
         def go():
             try:
-                self.ctl.enable_full(typed.get(), None if minutes.get() == "off" else int(minutes.get()), num(up_e), num(rb_e))
+                self.ctl.enable_full(typed.get(), None if minutes.get() == "off" else int(minutes.get()), num(up_e), num(rb_e),
+                                     whole_computer=whole.get())
             except ValueError as e:
                 messagebox.showwarning("Full Access", str(e), parent=d)
                 return

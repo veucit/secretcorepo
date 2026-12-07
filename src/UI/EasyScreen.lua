@@ -434,6 +434,17 @@ function EasyScreen.build(app, page)
 	titleBox = C.textbox(upSec, { placeholder = "Title / helper list appears here, already selected - press Ctrl+C", height = 34 })
 	screen.titleBox = titleBox
 
+	C.checkbox(upSec, "Grok Bot mode (lets Studio Control on this PC see and select your items)", app.botMode, function(on)
+		app:setBotMode(on)
+	end)
+	app.botStatusLabel = C.label(
+		upSec,
+		if app.botMode
+			then (if app.bot.connected then "✓ Connected to Studio Control - Grok Bot can see your items." else "Waiting for Studio Control (run.bat) on this PC…")
+			else "Off. Turn on when Grok Bot uploads for you: it can then read each item's status and problems, have it cleaned and selected, and mark it uploaded. Talks only to this PC.",
+		{ dim = true, small = true }
+	)
+
 	function screen.refresh()
 		if #results == 0 and s.style ~= "" and #EasyMode.items(s.style) > 0 then
 			results = EasyMode.check(s, app:limits())

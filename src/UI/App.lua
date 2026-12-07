@@ -11,6 +11,7 @@ local Root = script.Parent.Parent
 local Constants = require(Root.Core.Constants)
 local PresetStore = require(Root.Studio.PresetStore)
 local Store = require(Root.Studio.Store)
+local BotBridge = require(Root.Studio.BotBridge)
 local Theme = require(script.Parent.Theme)
 local C = require(script.Parent.Components)
 
@@ -27,6 +28,7 @@ local TAB_MODULES = {
 local TAB_BAR_HEIGHT = 64 -- two rows of 30 + padding
 local HEADER_HEIGHT = 34
 local MODE_KEY = Constants.SETTINGS_KEY .. "_mode"
+local BOT_KEY = Constants.SETTINGS_KEY .. "_botMode"
 
 local App = {}
 App.__index = App
@@ -44,9 +46,57 @@ function App.new(plugin: Plugin, widget: DockWidgetPluginGui)
 		return plugin:GetSetting(MODE_KEY)
 	end)
 	self.mode = if okMode and mode == "Advanced" then "Advanced" else "Easy"
+	self.bot = BotBridge.new({
+		settings = function()
+			return self.settings
+		end,
+		limits = function()
+			return self:limits()
+		end,
+		fitFor = function(acc)
+			local UploadTab = require(script.Parent.Tabs.UploadTab)
+			return UploadTab.deriveSettings(acc, self:fitSettings())
+		end,
+		onChange = function()
+			if self.easy and self.easy.refresh then
+				pcall(self.easy.refresh)
+			end
+		end,
+		onStatus = function(connected)
+			if self.botStatusLabel then
+				self.botStatusLabel.Text = if connected
+					then "✓ Connected to Studio Control - Grok Bot can see your items."
+					else "Waiting for Studio Control (run.bat) on this PC…"
+			end
+			self:status(if connected then "Grok Bot mode: connected to Studio Control" else "Grok Bot mode: Studio Control not found", if connected then "pass" else "warn")
+		end,
+	})
+	local okBot, bot = pcall(function()
+		return plugin:GetSetting(BOT_KEY)
+	end)
+	self.botMode = okBot and bot == true
 	Theme.start()
 	self:build()
+	if self.botMode then
+		self.bot:start()
+	end
 	return self
+end
+
+-- Grok Bot mode: share items with Studio Control on this PC (localhost only). Remembered.
+function App:setBotMode(on: boolean)
+	self.botMode = on
+	pcall(function()
+		self.plugin:SetSetting(BOT_KEY, on)
+	end)
+	if on then
+		self.bot:start()
+	else
+		self.bot:stop()
+		if self.botStatusLabel then
+			self.botStatusLabel.Text = "Off."
+		end
+	end
 end
 
 function App:build()
@@ -312,6 +362,7 @@ function App:master(): Accessory?
 end
 
 function App:destroy()
+	self.bot:stop()
 	self.presets:saveWorking(self.settings)
 	Theme.stop()
 	if self.root then

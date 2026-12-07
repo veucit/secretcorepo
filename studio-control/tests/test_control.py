@@ -17,6 +17,10 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "client"))
 
 import studioctl  # noqa: E402
+import urllib.error  # noqa: E402
+import urllib.request  # noqa: E402
+
+from studiocontrol import bridge as bridge_mod  # noqa: E402
 from studiocontrol import netconfig  # noqa: E402
 from studiocontrol import policy as P  # noqa: E402
 from studiocontrol.server import SAME_UPLOAD_SECONDS, Controller, Refused, serve  # noqa: E402
@@ -45,11 +49,50 @@ class FakeDriver:
     def studio_windows(self):
         return [dict(w, foreground=(w["id"] == self.fg)) for w in self.wins]
 
-    def capture(self, window_id, rect, max_width):
-        self.actions.append(("capture", window_id))
+    def capture(self, window_id, rect, max_width, fmt="png"):
+        self.actions.append(("capture", window_id, fmt))
         w = rect[2] - rect[0]
         scale = min(1.0, max_width / w)
-        return b"\x89PNG fake", scale
+        return (b"\x89PNG fake" if fmt == "png" else b"\xff\xd8JPEG fake"), scale
+
+    # whole computer
+    others = [{"id": 555, "title": "Discord", "rect": [0, 0, 800, 600], "foreground": False}]
+
+    def all_windows(self):
+        return self.studio_windows() + [dict(w) for w in self.others]
+
+    def screen_rect(self):
+        return [0, 0, 2560, 1440]
+
+    # wait
+    sig = b"a"
+
+    def signature(self, window_id, rect):
+        return self.sig
+
+    # fill-item
+    selected_row = [10, 100, 200, 120]
+    menu = None
+    controls = {}  # (kind, first label) -> {"rect", "name"}
+    values = {}  # first label -> value read back
+
+    def explorer_selected(self):
+        return self.selected_row
+
+    def find_menu_item(self, prefixes):
+        return self.menu
+
+    def find_control(self, window_id, kind, labels):
+        for lb in labels:
+            if (kind, lb) in self.controls:
+                return self.controls[(kind, lb)]
+        return None
+
+    def control_value(self, window_id, kind, labels):
+        for lb in labels:
+            if lb in self.values:
+                return self.values[lb]
+        return None
 
     def root_at(self, x, y):
         if (x, y) in self.other_on_top:
@@ -95,8 +138,12 @@ class FakeDriver:
         page = self.ocr_pages.pop(0) if len(self.ocr_pages) > 1 else self.ocr_pages[0]
         return page
 
+    on_click = None
+
     def click(self, x, y, button, double):
         self.actions.append(("click", x, y, button, double))
+        if self.on_click:
+            self.on_click(x, y, button)
 
     def scroll(self, x, y, clicks):
         self.actions.append(("scroll", x, y, clicks))
@@ -479,7 +526,7 @@ class SpeedTests(unittest.TestCase):
         i_focus = self.d.actions.index(("focus", DIALOG))
         i_click = self.d.actions.index(("click", 510, 210, "left", False))
         self.assertLess(i_focus, i_click)
-        self.assertIn(("capture", DIALOG), self.d.actions)  # window capture, not the screen
+        self.assertIn(("capture", DIALOG, "jpeg"), self.d.actions)  # window capture, not the screen
 
     def test_batch_runs_steps_and_returns_one_screenshot(self):
         self.c.screenshot(DIALOG, 1600)
@@ -493,7 +540,7 @@ class SpeedTests(unittest.TestCase):
         self.assertTrue(r["ok"])
         self.assertEqual([x["action"] for x in r["results"]], ["click", "key", "type", "wait"])
         self.assertEqual(r["screenshot"]["window"], DIALOG)
-        self.assertTrue(base64.b64decode(r["screenshot"]["png_base64"]).startswith(b"\x89PNG"))
+        self.assertTrue(base64.b64decode(r["screenshot"]["jpeg_base64"]).startswith(b"\xff\xd8"))  # small JPEG by default
         self.assertIn(0.5, self.slept)
         self.assertTrue(any(0 < x < 0.21 for x in self.slept))  # waited instead of refusing "too fast"
 
@@ -561,6 +608,276 @@ class SpeedTests(unittest.TestCase):
         self.assertAlmostEqual(r["elements"][0]["x"], round(50 * 320 / 600))
 
 
+class WholeComputerTests(unittest.TestCase):
+    def setUp(self):
+        self.d = FakeDriver()
+        self.c = Controller(self.d, {"min_seconds_between_actions": 0}, sleep=lambda s: None)
+
+    def test_only_studio_unless_whole_computer(self):
+        self.assertNotIn(555, [w["id"] for w in self.c.windows()])
+        with self.assertRaises(Refused):
+            self.c.screenshot(555)
+        self.c.enable_full("FULL ACCESS", 60)  # Studio-only Full Access
+        self.assertNotIn(555, [w["id"] for w in self.c.windows()])
+        self.c.end_full()
+        self.c.enable_full("FULL ACCESS", 60, whole_computer=True)
+        ids = [w["id"] for w in self.c.windows()]
+        self.assertIn(555, ids)
+        self.assertIn(0, ids)  # the whole screen
+        self.assertTrue(self.c.status()["whole_computer"])
+
+    def test_whole_computer_clicks_and_keys_anywhere(self):
+        self.c.enable_full("FULL ACCESS", 60, whole_computer=True)
+        self.c.screenshot(0, 2560)  # full size, so screenshot pixels = screen pixels
+        self.d.other_on_top.add((50, 60))
+        self.c.click(0, 50, 60)  # a non-Studio app: allowed now
+        self.assertIn(("click", 50, 60, "left", False), clicks(self.d))
+        self.c.screenshot(555)
+        self.c.click(555, 10, 10)
+        self.assertEqual(self.d.fg, 555)  # brought Discord to the front first
+        for k in ("alt+tab", "win", "win+r", "enter"):
+            self.c.key(k, 555)
+        self.d.front = False  # typing into a non-Studio window is fine in whole-computer mode
+        self.c.type_text("hello", 555)
+
+    def test_hard_blocks_still_apply_on_the_whole_computer(self):
+        self.c.enable_full("FULL ACCESS", 60, whole_computer=True)
+        self.c.screenshot(555)
+        self.d.elements[(20, 20)] = [("Buy Robux", "Button")]
+        with self.assertRaises(Refused):
+            self.c.click(555, 20, 20)
+        with self.assertRaises(Refused):
+            self.c.key("delete", 555)
+
+    def test_studio_only_full_access_keeps_windows_keys_blocked(self):
+        self.c.enable_full("FULL ACCESS", 60)
+        for k in ("alt+tab", "win+r"):
+            with self.assertRaises(Refused):
+                self.c.key(k)
+
+    def test_ending_full_access_ends_whole_computer(self):
+        self.c.enable_full("FULL ACCESS", 60, whole_computer=True)
+        self.c.stop()
+        self.c.set_paused(False)
+        self.assertFalse(self.c.whole)
+        self.assertNotIn(555, [w["id"] for w in self.c.windows()])
+
+
+class PluginBridge:
+    """Answers bridge commands the way the plugin's Grok Bot mode would."""
+
+    def __init__(self, bridge, items, log):
+        self.b, self.log = bridge, log
+        self.b.sync({"items": items, "selected": None})
+
+    def answer(self, timeout):
+        out = self.b.sync({"items": self.b.items, "selected": self.b.selected})
+        for cmd in out["commands"]:
+            self.log.append((cmd["op"], cmd["title"]))
+            it = self.b.find(cmd["title"])
+            ok = it is not None and (cmd["op"] != "prep" or it.get("status") == "Ready")
+            msg = "ready" if ok else "needs fix"
+            if ok and cmd["op"] == "mark_uploaded":
+                it["uploaded"] = True
+            self.b.result({"id": cmd["id"], "ok": ok, "message": msg, "item": it})
+
+
+ITEM = {"title": "Wolfcut Hair (Black)", "description": "Black wolfcut.\nSecond line", "category": "Hair",
+        "creator": "Secret Co", "status": "Ready", "problems": []}
+
+
+class FillItemTests(unittest.TestCase):
+    def setUp(self):
+        self.d = FakeDriver()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.c = Controller(self.d, {"min_seconds_between_actions": 0}, state_dir=self.tmp.name, sleep=lambda s: None)
+        self.b = bridge_mod.Bridge()
+        self.c.bridge = self.b
+        self.plugin_log = []
+        self.plugin = PluginBridge(self.b, [dict(ITEM)], self.plugin_log)
+        self.b_wait = lambda t: self.plugin.answer(t)
+        orig = self.b.command
+        self.b.command = lambda op, title, timeout=8.0, wait=None: orig(op, title, timeout, wait=self.b_wait)
+        # Studio: dialog closed at first; the right-click menu has "Save to Roblox..."
+        self.d.wins = [w for w in self.d.wins if w["id"] != DIALOG]
+        self.d.menu = [30, 130, 180, 150]
+        self.d.elements[(105, 140)] = [("Save to Roblox...", "MenuItem")]
+        self.d.controls = {("edit", "Title"): {"rect": [600, 250, 1000, 270], "name": "Title"},
+                           ("edit", "Description"): {"rect": [600, 300, 1000, 400], "name": "Description"},
+                           ("button", "Submit"): {"rect": [900, 740, 1000, 770], "name": "Submit"}}
+        self.d.elements[(950, 755)] = [("Submit", "Button")]
+        self.d.uia_lists = {"Asset Type": ["Model", "Avatar Item"], "Category": ["Hat", "Hair"], "Creator": ["Noah", "Secret Co"]}
+        self.d.values = {"Title": ITEM["title"], "Description": ITEM["description"]}
+
+        def on_click(x, y, button):
+            if (x, y) == (105, 140):  # menu item -> dialog opens
+                self.d.wins.append({"id": DIALOG, "title": "Save to Roblox", "rect": [500, 200, 1100, 800]})
+        self.d.on_click = on_click
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_fills_everything_and_stops_before_submit(self):
+        r = self.c.fill_item(ITEM["title"])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["stage"], "filled")
+        self.assertIn(("prep", ITEM["title"]), self.plugin_log)
+        self.assertIn(("click", 105, 120 - 10, "right", False), clicks(self.d))  # right-click the selected row
+        pastes = [a[1] for a in self.d.actions if a[0] == "paste"]
+        self.assertEqual(pastes, [ITEM["title"], ITEM["description"]])
+        chosen = [a[1:] for a in self.d.actions if a[0] == "select"]
+        self.assertEqual(chosen, [("Asset Type", "Avatar Item"), ("Category", "Hair"), ("Creator", "Secret Co")])
+        self.assertNotIn(("click", 950, 755, "left", False), clicks(self.d))  # never Submit in Normal mode
+
+    def test_stops_on_plugin_problems(self):
+        self.b.items[0]["status"] = "Needs fix"
+        r = self.c.fill_item(ITEM["title"])
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["stage"], "prep")
+        self.assertEqual(clicks(self.d), [])
+
+    def test_stops_when_a_box_doesnt_take_the_text(self):
+        self.d.values["Title"] = "Something else"
+        r = self.c.fill_item(ITEM["title"])
+        self.assertFalse(r["ok"])
+        self.assertIn("Title box shows", r["message"])
+
+    def test_stops_when_a_choice_is_missing(self):
+        self.d.uia_lists["Creator"] = ["Noah"]
+        r = self.c.fill_item(ITEM["title"])
+        self.assertFalse(r["ok"])
+        self.assertIn("studioctl select", r["message"])
+
+    def test_reports_errors_shown_in_the_window(self):
+        self.d.window_els = [{"type": "Text", "name": "The following instances are not part of the approved schema"}]
+        r = self.c.fill_item(ITEM["title"])
+        self.assertFalse(r["ok"])
+        self.assertTrue(r["texts"])
+
+    def test_submit_needs_full_access(self):
+        r = self.c.fill_item(ITEM["title"], submit=True)
+        self.assertFalse(r["ok"])
+        self.assertIn("Full Access", r["message"])
+        self.assertEqual(clicks(self.d), [])
+
+    def test_full_access_uploads_and_marks_uploaded(self):
+        self.c.enable_full("FULL ACCESS", 60, max_uploads=5)
+        state = {}
+
+        def on_click(x, y, button):
+            if (x, y) == (105, 140):
+                self.d.wins.append({"id": DIALOG, "title": "Save to Roblox", "rect": [500, 200, 1100, 800]})
+            elif (x, y) == (950, 755):  # Submit -> fee confirmation
+                self.d.wins.append({"id": 303, "title": "Confirm", "rect": [600, 300, 900, 500]})
+                self.d.controls[("button", "Confirm")] = {"rect": [700, 450, 800, 480], "name": "Confirm"}
+                self.d.elements[(750, 465)] = [("Confirm", "Button")]
+                self.d.popups = ["Upload for 750 Robux"]
+            elif (x, y) == (750, 465):  # Confirm -> both windows close
+                self.d.wins = [w for w in self.d.wins if w["id"] not in (DIALOG, 303)]
+                self.d.popups = []
+                state["confirmed"] = True
+        self.d.on_click = on_click
+        r = self.c.fill_item(ITEM["title"], submit=True)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["stage"], "uploaded")
+        self.assertTrue(state.get("confirmed"))
+        self.assertEqual(self.c.spent, {"uploads": 1, "robux": 750})
+        self.assertIn(("mark_uploaded", ITEM["title"]), self.plugin_log)
+        self.assertIn(ITEM["title"].lower(), self.c.done)
+
+    def test_without_plugin_uses_the_selection(self):
+        self.b.last_sync = None  # plugin not connected
+        self.c.load_list(json.dumps({"format": "secretco-upload-queue", "version": 1, "items": [dict(ITEM)]}))
+        r = self.c.fill_item(ITEM["title"])
+        self.assertTrue(r["ok"], r)
+        self.assertIn("Grok Bot mode is off", r["steps"][0])
+
+    def test_items_from_plugin_or_list(self):
+        self.assertEqual(self.c.items()["source"], "plugin")
+        self.b.last_sync = None
+        with self.assertRaises(Refused):
+            self.c.items()
+
+
+class BridgeTests(unittest.TestCase):
+    def test_not_connected(self):
+        b = bridge_mod.Bridge()
+        self.assertFalse(b.command("select", "x")["ok"])
+
+    def test_http_round_trip(self):
+        b = bridge_mod.Bridge()
+        srv = bridge_mod.serve(b, 0)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        port = srv.server_address[1]
+        self.assertEqual(srv.server_address[0], "127.0.0.1")  # local only
+
+        def post(path, body):
+            req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(body).encode(), method="POST")
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return json.loads(r.read())
+
+        post("/plugin/sync", {"items": [dict(ITEM)], "selected": None})
+        result = {}
+
+        def ask():
+            result["r"] = b.command("select", ITEM["title"], timeout=5)
+
+        t = threading.Thread(target=ask)
+        t.start()
+        cmds = []
+        for _ in range(50):
+            cmds = post("/plugin/sync", {"items": [dict(ITEM)]})["commands"]
+            if cmds:
+                break
+            threading.Event().wait(0.05)
+        self.assertEqual(cmds[0]["op"], "select")
+        post("/plugin/result", {"id": cmds[0]["id"], "ok": True, "message": "selected"})
+        t.join(5)
+        self.assertTrue(result["r"]["ok"])
+        srv.shutdown()
+        srv.server_close()
+
+
+class WaitTests(unittest.TestCase):
+    def setUp(self):
+        self.d = FakeDriver()
+        self.n = [0]
+
+        def sleep(s):
+            self.n[0] += 1
+            if self.n[0] == 3:
+                self.trigger()
+        self.trigger = lambda: None
+        self.c = Controller(self.d, {}, sleep=sleep)
+        self.c.screenshot(DIALOG)
+
+    def test_text_appears(self):
+        def trig():
+            self.d.window_els = [{"type": "Text", "name": "Item uploaded successfully"}]
+        self.trigger = trig
+        r = self.c.wait_for(DIALOG, ["uploaded"], change=False, timeout=10)
+        self.assertEqual(r["reason"], "text")
+        self.assertIn("uploaded", r["matched"])
+
+    def test_change_and_new_window_and_timeout(self):
+        def trig():
+            self.d.sig = b"b"
+        self.trigger = trig
+        self.assertEqual(self.c.wait_for(DIALOG, timeout=10)["reason"], "changed")
+
+        self.n[0] = 0
+        self.trigger = lambda: self.d.wins.append({"id": 404, "title": "Error", "rect": [0, 0, 300, 200]})
+        r = self.c.wait_for(DIALOG, timeout=10, shot=True)
+        self.assertEqual(r["reason"], "new window")
+        self.assertEqual(r["screenshot"]["window"], 404)
+
+        self.n[0] = 0
+        self.trigger = lambda: None
+        r = self.c.wait_for(DIALOG, change=False, timeout=2)
+        self.assertEqual(r["reason"], "timeout")
+        self.assertEqual(r["waited_s"], 2.0)
+
+
 class EndToEndTests(unittest.TestCase):
     """Real HTTP server + the real studioctl client."""
 
@@ -569,7 +886,8 @@ class EndToEndTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.c = Controller(self.d, {"min_seconds_between_actions": 0}, state_dir=self.tmp.name)
         self.key = "k" * 40
-        self.httpd = serve(self.c, self.key, "127.0.0.1", 0)
+        self.view = "v" * 24
+        self.httpd = serve(self.c, self.key, "127.0.0.1", 0, self.view)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         self.home = tempfile.TemporaryDirectory()
@@ -629,6 +947,27 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn('"paused": false', out)
         self.assertIn('"mode": "normal"', out)
 
+    def test_live_view_for_noah(self):
+        def get(path, method="GET", headers=None):
+            req = urllib.request.Request(self.url + path, method=method, headers=headers or {}, data=b"" if method == "POST" else None)
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return r.status, r.headers.get("Content-Type"), r.read()
+            except urllib.error.HTTPError as e:
+                return e.code, None, e.read()
+        self.assertEqual(get("/live")[0], 401)
+        self.assertEqual(get("/live?k=" + self.key)[0], 401)  # Grok Bot's key doesn't open it
+        st, ctype, body = get("/live?k=" + self.view)
+        self.assertEqual(st, 200)
+        self.assertIn(b"STOP", body)
+        st, ctype, body = get("/live/frame.jpg?k=" + self.view)
+        self.assertEqual((st, ctype), (200, "image/jpeg"))
+        st, _, body = get("/live/status?k=" + self.view)
+        self.assertEqual(json.loads(body)["mode"], "normal")
+        self.assertEqual(get("/status", headers={"Authorization": "Bearer " + self.view})[0], 401)  # view key can't control
+        get("/live/stop?k=" + self.view, "POST")
+        self.assertTrue(self.c.paused)
+
     def test_no_remote_way_to_full_access(self):
         for path in ("/full", "/mode", "/full_access", "/enable_full"):
             with self.assertRaises(studioctl.Refused):
@@ -647,7 +986,7 @@ class EndToEndTests(unittest.TestCase):
         code, out = self.run_cli("batch", steps)
         self.assertEqual(code, 0, out)
         self.assertIn("step  3 select  ok Secret Co", out)
-        png = [line for line in out.splitlines() if line.endswith(".png")][0]
+        png = [line for line in out.splitlines() if line.endswith(".jpg")][0]
         self.assertTrue(os.path.exists(png))
         code, out = self.run_cli("select", "Creator", "Secret Co")
         self.assertIn('selected "Secret Co" (uia)', out)

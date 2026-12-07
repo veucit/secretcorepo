@@ -388,8 +388,9 @@ Dec 2026. The pages used were `avatar/rigid-accessories/specifications.md`,
    isn't available for that asset in your Studio. Roblox's validation still checks it.
 5. **Preview dummy:** If *Show preview* fails, insert an R15 rig (**Avatar > Rig Builder**), select it
    and click **Use selected rig**.
-6. **Anchored Handle:** Staged items are anchored so they don't fall in edit mode. If Roblox's
-   validation ever complains about it, uncheck Anchored on that Handle and tell me.
+6. **Anchored / Massless:** Handles are always made with both **off**, because Roblox's final
+   review flags them. Items made by older versions are fixed by **Make everything**,
+   **Get next item ready** or **Fix it**.
 7. **Legacy Part + SpecialMesh mode:** Check that the size looks right. It uses
    `MeshPart.MeshSize`; if that isn't readable it falls back to a scale of 1,1,1 and warns you.
 8. **Generate colors:** *Preview colors* needs EditableImage to read your base texture. If it fails,

@@ -1394,6 +1394,14 @@ check(#easyItems == 3, "3 colors made (got " .. #easyItems .. ")")
 check(Store.getMaster("Wolfcut") ~= nil, "master made")
 check(easyItems[1] and Methods.FindFirstChild(easyItems[1].accessory, "ThumbnailConfiguration") ~= nil, "thumbnails set")
 check(easyItems[1] and easyItems[1].accessory.Name == "Wolfcut Hair (Black)", "named from the saved template")
+local physicsOk = #easyItems == 3
+for _, e in easyItems do
+	local h = e.accessory.Handle
+	if h.Anchored ~= false or h.Massless == true then
+		physicsOk = false
+	end
+end
+check(physicsOk, "new items are not Anchored or Massless (even though the imported mesh is anchored)")
 local summary = easyLabel("All 3 colors are ready")
 check(summary ~= nil, "all colors ready after one click")
 local progressCaption = inEasy(function(d)
@@ -1461,12 +1469,15 @@ check(prig and Methods.FindFirstChild(prig, "PreviewItem") ~= nil, "preview on d
 
 -- Upload step. A stray object like the one in Grok Bot's upload test
 -- ("...Handle.hair" is not part of the approved schema) is cleaned before the item is readied.
+item1.Handle.Anchored = true -- as older plugin versions made them
+item1.Handle.Massless = true
 local stray = InstanceLib.new("SpecialMesh")
 stray.Name = "hair"
 stray.Parent = item1.Handle
 selection = {}
 clickEasy("Get next item ready")
 check(Methods.FindFirstChild(item1.Handle, "hair") == nil, "Get next item ready removes objects outside Roblox's upload schema")
+check(item1.Handle.Anchored == false and item1.Handle.Massless == false, "Get next item ready turns off Anchored/Massless")
 local easyTitle = inEasy(function(d)
 	return Methods.IsA(d, "TextBox") and string.find(d.PlaceholderText, "Title / helper list", 1, true) ~= nil
 end)

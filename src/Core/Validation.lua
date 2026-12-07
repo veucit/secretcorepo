@@ -53,6 +53,8 @@ export type Facts = {
 	textures: { Texture },
 	material: string?,
 	transparency: number?,
+	anchored: boolean?,
+	massless: boolean?,
 	vertexColor: Vec3?,
 	hasSurfaceAppearance: boolean,
 	hasThumbnail: boolean,
@@ -213,14 +215,20 @@ function Validation.run(f: Facts, limits: { [string]: number }?): { Result }
 	if f.transparency and f.transparency ~= 0 then
 		table.insert(propIssues, "Transparency " .. f.transparency .. " (needs 0)")
 	end
+	if f.anchored then
+		table.insert(propIssues, "Anchored is on (needs off)")
+	end
+	if f.massless then
+		table.insert(propIssues, "Massless is on (needs off)")
+	end
 	local vc = f.vertexColor
 	if vc and (math.abs(vc.x - 1) > 1e-4 or math.abs(vc.y - 1) > 1e-4 or math.abs(vc.z - 1) > 1e-4) then
 		table.insert(propIssues, "VertexColor not 1,1,1")
 	end
 	if #propIssues == 0 then
-		result(out, "props", "Plastic / opaque / VertexColor 1", "pass", "OK")
+		result(out, "props", "Plastic / opaque / not anchored or massless / VertexColor 1", "pass", "OK")
 	else
-		result(out, "props", "Plastic / opaque / VertexColor 1", "fail", table.concat(propIssues, "; "))
+		result(out, "props", "Plastic / opaque / not anchored or massless / VertexColor 1", "fail", table.concat(propIssues, "; "))
 	end
 
 	-- Name

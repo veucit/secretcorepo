@@ -17,6 +17,7 @@ local Fitter = require(Root.Studio.Fitter)
 local Inspector = require(Root.Studio.Inspector)
 local HelperExport = require(Root.Studio.HelperExport)
 local SchemaClean = require(Root.Studio.SchemaClean)
+local AccessoryBuilder = require(Root.Studio.AccessoryBuilder)
 local Theme = require(script.Parent.Parent.Theme)
 local C = require(script.Parent.Parent.Components)
 
@@ -293,6 +294,10 @@ function UploadTab.build(app, page)
 			-- Strip anything Roblox's upload check would reject before Noah opens Save to Roblox.
 			local fs = UploadTab.deriveSettings(e.accessory, app:fitSettings())
 			local cleaned = Util.record("Clean for upload", function()
+				local h = Util.findHandle(e.accessory)
+				if h then
+					AccessoryBuilder.resetPhysics(h)
+				end
 				return SchemaClean.clean(e.accessory, fs.attachment)
 			end)
 			local cleanNote = cleaned and SchemaClean.summary(e.accessory.Name, cleaned)

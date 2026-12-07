@@ -164,6 +164,8 @@ function Inspector.facts(root: Instance, s, meta: { description: string? }?, opt
 		f.handleClass = handle.ClassName
 		f.material = handle.Material.Name
 		f.transparency = handle.Transparency
+		f.anchored = handle.Anchored
+		f.massless = handle.Massless
 		local meshId = ""
 		if handle:IsA("MeshPart") and handle.MeshId ~= "" then
 			f.meshSources += 1

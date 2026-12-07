@@ -3,16 +3,16 @@
 	Accessory shaped like the Accessory Fitting Tool's output:
 
 	  Accessory  (AccessoryType set)
-	    Handle   MeshPart, Material Plastic, Transparency 0, CanCollide off, Massless
+	    Handle   MeshPart, Material Plastic, Transparency 0, CanCollide off,
+	             Anchored off, Massless off (Roblox's final review flags either one)
 	      <XAttachment>          Attachment named after the body attachment
 	      AvatarPartScaleType    StringValue: Classic | ProportionsNormal | ProportionsSlender
 	      SurfaceAppearance      (only in PBR mode)
 
 	Legacy mode (`toLegacy`) swaps the MeshPart Handle for Part + SpecialMesh, the older format.
 
-	NOTE: Handle.Anchored is set to true while staging so items don't fall in edit mode.
-	Accessories in the catalog are re-welded by the avatar system on equip; if Roblox's validation
-	ever flags Anchored, turn "Anchor staged items" off in Settings.
+	NOTE: Handles are never Anchored or Massless. Roblox's final review rejects either. Physics
+	doesn't run in edit mode, so staged items stay put without anchoring.
 ]]
 
 local Core = script.Parent.Parent.Core
@@ -21,8 +21,6 @@ local Util = require(script.Parent.Util)
 local Fitter = require(script.Parent.Fitter)
 
 local AccessoryBuilder = {}
-
-AccessoryBuilder.anchorStaged = true
 
 -- Find the one MeshPart the user means: the selection itself, or the only MeshPart inside a Model.
 function AccessoryBuilder.resolveMeshPart(inst: Instance): (MeshPart?, string?)
@@ -44,14 +42,22 @@ function AccessoryBuilder.resolveMeshPart(inst: Instance): (MeshPart?, string?)
 		`Found {#found} MeshParts. Rigid accessories must be a single mesh - join them in Blender and re-import.`
 end
 
+-- Anchored / Massless must both be off for upload (Roblox's final review flags them).
+-- Returns true if anything changed.
+function AccessoryBuilder.resetPhysics(handle: BasePart): boolean
+	local changed = handle.Anchored or handle.Massless
+	handle.Anchored = false
+	handle.Massless = false
+	return changed
+end
+
 function AccessoryBuilder.prepareHandle(handle: BasePart)
 	handle.Name = "Handle"
 	handle.Material = Enum.Material.Plastic
 	handle.Transparency = 0
 	handle.CanCollide = false
 	handle.CanTouch = false
-	handle.Massless = true
-	handle.Anchored = AccessoryBuilder.anchorStaged
+	AccessoryBuilder.resetPhysics(handle)
 	handle.Locked = false
 	pcall(function()
 		handle.CastShadow = true

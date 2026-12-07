@@ -197,6 +197,10 @@ function EasyMode.run(state: State, settings, deps: Deps): Report
 	-- Clean every not-yet-uploaded color against Roblox's upload schema before checking.
 	for _, e in EasyMode.items(s.style) do
 		if Store.getMeta(e.wrapper, "Uploaded") ~= true then
+			local h = Util.findHandle(e.accessory)
+			if h then
+				AccessoryBuilder.resetPhysics(h)
+			end
 			local note = SchemaClean.summary(e.accessory.Name, SchemaClean.clean(e.accessory, s.attachment))
 			if note then
 				table.insert(notes, note)

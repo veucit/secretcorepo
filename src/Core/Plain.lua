@@ -46,7 +46,7 @@ local FAIL_TEXT: { [string]: (Result) -> (string, string?) } = {
 		return "Missing something Roblox requires (" .. r.detail .. ").", "attach"
 	end,
 	props = function(_r)
-		return "Material, see-through or tint settings are wrong.", "props"
+		return "Material, see-through, tint, Anchored or Massless settings are wrong.", "props"
 	end,
 	name = function(r)
 		return "The name won't be accepted (" .. r.detail .. ").", "texts"

@@ -135,6 +135,22 @@ return function(t)
 			expect(string.find(r.detail, "VertexColor", 1, true) ~= nil).to.equal(true)
 		end)
 
+		it("fails an Anchored or Massless handle (Roblox's final review rejects them)", function()
+			local f = goodFacts()
+			f.anchored = false
+			f.massless = false
+			expect(byId(Validation.run(f), "props").status).to.equal("pass")
+			f.anchored = true
+			local r = byId(Validation.run(f), "props")
+			expect(r.status).to.equal("fail")
+			expect(string.find(r.detail, "Anchored", 1, true) ~= nil).to.equal(true)
+			f.anchored = false
+			f.massless = true
+			r = byId(Validation.run(f), "props")
+			expect(r.status).to.equal("fail")
+			expect(string.find(r.detail, "Massless", 1, true) ~= nil).to.equal(true)
+		end)
+
 		it("checks name length and characters", function()
 			local f = goodFacts()
 			f.name = string.rep("a", 51)

@@ -363,6 +363,34 @@ class WindowsDriver:
             return None
         return None
 
+    def explorer_rows(self, name):
+        """Every visible Explorer row called `name`: [{"rect", "ancestors": [parent names, nearest last]}]."""
+        main = self._main_window()
+        out = []
+        if not main:
+            return out
+        want = (name or "").strip().lower()
+        try:
+            win = self.desk.window(handle=main["id"])
+            for tree in win.descendants(control_type="Tree"):
+                for item in tree.descendants(control_type="TreeItem"):
+                    try:
+                        if (item.element_info.name or "").strip().lower() != want:
+                            continue
+                        r = item.rectangle()
+                        if r.width() <= 0 or r.height() <= 0:
+                            continue
+                        anc, cur = [], item.element_info.parent
+                        while cur is not None and cur.control_type == "TreeItem" and len(anc) < 30:
+                            anc.insert(0, cur.name or "")
+                            cur = cur.parent
+                        out.append({"rect": [r.left, r.top, r.right, r.bottom], "ancestors": anc})
+                    except Exception:  # noqa: BLE001
+                        continue
+        except Exception:  # noqa: BLE001
+            return out
+        return out
+
     def find_menu_item(self, prefixes):
         """Screen rect of an open context-menu item starting with one of `prefixes`."""
         want = [p.lower() for p in prefixes]

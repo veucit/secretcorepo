@@ -24,6 +24,7 @@ class Bridge:
         self.clock = clock
         self.items = []
         self.selected = None
+        self.selected_id = None
         self.last_sync = None
         self._next_id = 1
         self._pending = []
@@ -40,6 +41,7 @@ class Bridge:
             if isinstance(items, list):
                 self.items = [i for i in items if isinstance(i, dict)][:500]
             self.selected = data.get("selected")
+            self.selected_id = data.get("selected_id")
             self.last_sync = self.clock()
             cmds, self._pending = self._pending, []
             self._cv.notify_all()
@@ -52,14 +54,17 @@ class Bridge:
         return {"ok": True}
 
     # Studio Control side --------------------------------------------------------------------
-    def command(self, op, title, timeout=8.0, wait=None):
+    def command(self, op, title, timeout=8.0, wait=None, item=None):
         """Queue a command for the plugin and wait for its answer. Returns the result dict."""
         if not self.connected():
             return {"ok": False, "message": "The plugin's Grok Bot mode isn't on (Studio > Secret Co UGC Setup > Grok Bot mode)."}
         with self._cv:
             cid = self._next_id
             self._next_id += 1
-            self._pending.append({"id": cid, "op": op, "title": title})
+            cmd = {"id": cid, "op": op, "title": title}
+            if item:
+                cmd["item"] = item  # the plugin's unique id: exact even when names repeat
+            self._pending.append(cmd)
             end = self.clock() + timeout
             while cid not in self._results:
                 left = end - self.clock()
@@ -69,9 +74,16 @@ class Bridge:
                 (wait or self._cv.wait)(min(left, 0.5))
             return self._results.pop(cid)
 
-    def find(self, title):
-        t = (title or "").strip().lower()
-        return next((i for i in self.items if (i.get("title") or "").strip().lower() == t), None)
+    def find_all(self, title_or_id):
+        t = (title_or_id or "").strip().lower()
+        by_id = [i for i in self.items if (i.get("id") or "").lower() == t]
+        if by_id:
+            return by_id
+        return [i for i in self.items if (i.get("title") or "").strip().lower() == t]
+
+    def find(self, title_or_id):
+        hits = self.find_all(title_or_id)
+        return hits[0] if hits else None
 
 
 def make_handler(bridge):

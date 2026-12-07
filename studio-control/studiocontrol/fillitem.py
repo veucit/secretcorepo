@@ -74,9 +74,13 @@ def _norm(t):
 def _find_item(ctl, title):
     b = ctl.bridge
     if b and b.connected():
-        it = b.find(title)
-        if it:
-            return it, True
+        hits = b.find_all(title)
+        if len(hits) > 1:
+            ids = ", ".join(f"{h.get('id')} ({' > '.join(h.get('path') or [])})" for h in hits)
+            raise FillError("item", f"{len(hits)} items are called \"{title}\". Run fill-item with the id instead: {ids}.",
+                            detail="duplicate_title")
+        if hits:
+            return hits[0], True
     try:
         for it in ctl.upload_list()["items"]:
             if _norm(it.get("title")).lower() == _norm(title).lower():
@@ -135,6 +139,60 @@ def _titles(ctl):
     return [w["title"] or "(no title)" for w in ctl.d.studio_windows()]
 
 
+def _rank_rows(rows, path):
+    """Rows whose parents match the item's Explorer path first, then the most indented (deepest)."""
+    parents = [p.lower() for p in (path or [])[:-1]]
+
+    def score(row):
+        anc = [a.lower() for a in row.get("ancestors") or []]
+        n = 0
+        while n < min(len(anc), len(parents)) and anc[-1 - n] == parents[-1 - n]:
+            n += 1
+        return (n, row["rect"][0])
+    return sorted(rows, key=score, reverse=True)
+
+
+def _pick_row(ctl, item, note):
+    """The Explorer row for exactly this item. Returns (rect, None) or (None, (detail, message))."""
+    b = ctl.bridge
+    if not (b and b.connected() and item.get("id")):
+        row = ctl.d.explorer_selected()
+        if row:
+            return row, None
+        rows = ctl.d.explorer_rows(item["title"]) if hasattr(ctl.d, "explorer_rows") else []
+        if len(rows) == 1:
+            return rows[0]["rect"], None
+        return None, ("no_selection", "nothing is selected in Studio's Explorer (turn on the plugin's Grok Bot mode, or select the item)")
+
+    # 1. the plugin selected it: is that true right now?
+    res = b.command("is_selected", item["title"], item=item["id"])
+    rows = ctl.d.explorer_rows(item["title"]) if hasattr(ctl.d, "explorer_rows") else []
+    selected_row = ctl.d.explorer_selected()
+    if res.get("ok") and selected_row:
+        return selected_row, None  # Windows can see the highlighted row too
+    if not rows:
+        return None, ("no_row", f"the plugin says: {res.get('message')}, but I can't see a row called \"{item['title']}\" "
+                                "in the Explorer (is the Explorer open and the item scrolled into view?)")
+    # 2. Same-named rows (e.g. the item's folder and the Accessory): click each until the plugin
+    #    confirms Studio has exactly this Accessory selected.
+    main = _main(ctl)
+    seen = []
+    for cand in _rank_rows(rows, item.get("path")):
+        rr = cand["rect"]
+        ctl._bring_front(main)
+        ctl._click_screen((rr[0] + rr[2]) // 2, (rr[1] + rr[3]) // 2, "left", False, main)
+        ctl.sleep(0.3)
+        res = b.command("is_selected", item["title"], item=item["id"])
+        if res.get("ok"):
+            note(f"selected the right Explorer row (y={(rr[1] + rr[3]) // 2}, checked with the plugin)")
+            return rr, None
+        seen.append(f"y={(rr[1] + rr[3]) // 2}: {res.get('message')}")
+    # put the plugin's selection back for next time
+    b.command("select", item["title"], item=item["id"])
+    return None, ("wrong_selection", f"I clicked each of the {len(rows)} Explorer rows called \"{item['title']}\" but none "
+                                     "selected the Accessory itself (" + "; ".join(seen) + ")")
+
+
 def _open_dialog(ctl, r, item, note):
     """Open Save to Roblox for the selected item and check it really opened. Returns the window."""
     skip = _not_form_windows(ctl)
@@ -161,15 +219,15 @@ def _open_dialog(ctl, r, item, note):
             ctl.d.press("escape")  # close a stray menu
             ctl.sleep(0.8)
             if ctl.bridge and ctl.bridge.connected():
-                ctl.bridge.command("select", item["title"])
+                ctl.bridge.command("select", item["title"], item=item.get("id"))
             note(f"retrying the open step (try {attempt} of {attempts}) after: {last[1]}")
         if ctl.paused:
             raise FillError("open", "Noah paused remote control.", detail="paused")
 
-        # a) the selected row in the Explorer
-        row = ctl.d.explorer_selected()
+        # a) the item's row in the Explorer, checked with the plugin
+        row, why = _pick_row(ctl, item, note)
         if not row:
-            last = ("no_selection", "nothing is selected in Studio's Explorer (turn on the plugin's Grok Bot mode, or select the item)")
+            last = why
             continue
 
         # b) right-click it, find "Save to Roblox..." in the menu
@@ -260,7 +318,7 @@ def run(ctl, title, submit=False):
 
         # 1. plugin: clean, check, select
         if ctl.bridge and ctl.bridge.connected():
-            res = ctl.bridge.command("prep", item["title"])
+            res = ctl.bridge.command("prep", item["title"], item=item.get("id"))
             if not res.get("ok"):
                 raise FillError("prep", res.get("message") or "The plugin couldn't get the item ready.",
                                 problems=(res.get("item") or {}).get("problems"))
@@ -353,7 +411,7 @@ def run(ctl, title, submit=False):
             still_open = any(w["id"] == dlg["id"] for w in ctl.d.studio_windows())
             if ok_texts or (not still_open and not new):
                 if ctl.bridge and ctl.bridge.connected():
-                    ctl.bridge.command("mark_uploaded", item["title"])
+                    ctl.bridge.command("mark_uploaded", item["title"], item=item.get("id"))
                 ctl.mark_done(item["title"])
                 msg = f"\"{item['title']}\" uploaded" + (f" ({ok_texts[0][:80]})" if ok_texts else "") + "."
                 note(msg)

@@ -670,6 +670,8 @@ class WholeComputerTests(unittest.TestCase):
 class PluginBridge:
     """Answers bridge commands the way the plugin's Grok Bot mode would."""
 
+    selected = False  # False = don't track selection (older tests)
+
     def __init__(self, bridge, items, log):
         self.b, self.log = bridge, log
         self.b.sync({"items": items, "selected": None})
@@ -678,8 +680,12 @@ class PluginBridge:
         out = self.b.sync({"items": self.b.items, "selected": self.b.selected})
         for cmd in out["commands"]:
             self.log.append((cmd["op"], cmd["title"]))
-            it = self.b.find(cmd["title"])
+            it = self.b.find(cmd.get("item") or cmd["title"])
             ok = it is not None and (cmd["op"] != "prep" or it.get("status") == "Ready")
+            if cmd["op"] in ("select", "prep") and ok:
+                self.selected = it.get("id")
+            if cmd["op"] == "is_selected" and self.selected is not False:
+                ok = ok and self.selected == it.get("id")
             msg = "ready" if ok else "needs fix"
             if ok and cmd["op"] == "mark_uploaded":
                 it["uploaded"] = True
@@ -701,7 +707,7 @@ class FillItemTests(unittest.TestCase):
         self.plugin = PluginBridge(self.b, [dict(ITEM)], self.plugin_log)
         self.b_wait = lambda t: self.plugin.answer(t)
         orig = self.b.command
-        self.b.command = lambda op, title, timeout=8.0, wait=None: orig(op, title, timeout, wait=self.b_wait)
+        self.b.command = lambda op, title, timeout=8.0, wait=None, item=None: orig(op, title, timeout, wait=self.b_wait, item=item)
         # Studio: dialog closed at first; the right-click menu has "Save to Roblox..."
         self.d.wins = [w for w in self.d.wins if w["id"] != DIALOG]
         self.d.menu = [30, 130, 180, 150]
@@ -863,6 +869,76 @@ class FillItemTests(unittest.TestCase):
         r = self.c.fill_item(ITEM["title"])
         self.assertEqual(r["stage"], "fill")
         self.assertTrue(r["message"].startswith("Stopped at step 4/6 fill the form:"), r["message"])
+
+    # --- Grok Bot's 2nd report: two Explorer rows with the same name, Windows can't see the selection
+
+    def _two_rows(self):
+        self.b.items[0]["id"] = "item-7"
+        self.b.items[0]["path"] = ["Workspace", "SecretCo UGC", ITEM["title"], ITEM["title"]]
+        self.plugin.selected = None
+        self.d.selected_row = None  # Studio's Explorer doesn't tell Windows what's selected
+        folder = {"rect": [20, 642, 220, 662], "ancestors": ["SecretCo UGC"]}
+        acc = {"rect": [40, 664, 240, 684], "ancestors": ["SecretCo UGC", ITEM["title"]]}
+        self.d.explorer_rows = lambda name: [folder, acc] if name == ITEM["title"] else []
+        base = self.d.on_click
+
+        def on_click(x, y, button):
+            if button == "left" and (x, y) == (120, 652):
+                self.plugin.selected = "folder"
+            elif (x, y) == (140, 674):
+                self.plugin.selected = "item-7"
+            elif (x, y) == (105, 140):
+                self.assertEqual(self.plugin.selected, "item-7")  # menu only after the right row is confirmed
+            base(x, y, button)
+        self.d.on_click = on_click
+        self.d.menu = [30, 130, 180, 150]
+
+    def test_same_name_rows_picks_the_accessory_and_verifies(self):
+        self._two_rows()
+        r = self.c.fill_item(ITEM["title"])
+        self.assertTrue(r["ok"], r)
+        lefts = [c for c in clicks(self.d) if c[3] == "left" and c[2] in (652, 674)]
+        self.assertEqual(lefts[0][1:3], (140, 674))  # deeper row (the Accessory) tried first
+        self.assertIn(("click", 140, 674, "right", False), clicks(self.d))
+        self.assertTrue(any("checked with the plugin" in st for st in r["steps"]))
+
+    def test_same_name_rows_wrong_one_first_then_right(self):
+        self._two_rows()
+        self.b.items[0]["path"] = []  # no path help: still verifies each row
+        self.d.explorer_rows = (lambda rows: (lambda name: rows))([{"rect": [40, 664, 240, 684], "ancestors": []},
+                                                                    {"rect": [60, 642, 180, 662], "ancestors": []}])
+        # the more indented row here is the folder (x=60): clicking it selects the wrong thing
+        base = self.d.on_click
+
+        def on_click(x, y, button):
+            if (x, y) == (120, 652):
+                self.plugin.selected = "folder"
+            base(x, y, button)
+        self.d.on_click = on_click
+        r = self.c.fill_item(ITEM["title"])
+        self.assertTrue(r["ok"], r)
+
+    def test_no_row_selects_the_item_reports_it(self):
+        self._two_rows()
+        self.d.on_click = lambda x, y, button: setattr(self.plugin, "selected", "folder")
+        r = self.c.fill_item(ITEM["title"])
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["detail"], "wrong_selection")
+        self.assertIn("none selected the Accessory", r["message"])
+        self.assertFalse([c for c in clicks(self.d) if c[3] == "right"])  # never opened a menu on the wrong row
+
+    def test_duplicate_titles_need_the_id(self):
+        twin = dict(ITEM, id="item-8", path=["Workspace", "Other", ITEM["title"]])
+        self.b.items[0]["id"] = "item-7"
+        self.b.items.append(twin)
+        r = self.c.fill_item(ITEM["title"])
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["detail"], "duplicate_title")
+        self.assertIn("item-7", r["message"])
+        self.assertIn("item-8", r["message"])
+        r = self.c.fill_item("item-8")
+        self.assertTrue(r["ok"], r)
+        self.assertIn(("prep", ITEM["title"]), self.plugin_log)
 
     def test_without_plugin_uses_the_selection(self):
         self.b.last_sync = None  # plugin not connected

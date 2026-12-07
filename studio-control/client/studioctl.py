@@ -10,7 +10,7 @@ CHEAPEST WAY TO WORK: `items` (text), then `fill-item "Title"` - it does the who
 PC and answers in one line. Use `text` before `shot`; screenshots cost the most.
 
   studioctl items                            every item: title, status (Ready / Needs fix), problems
-  studioctl fill-item "Title" [--submit] [--shot]
+  studioctl fill-item "Title" [--submit] [--shot]   (or the item's id from `items`, e.g. item-3)
                                              fill that item's whole Save to Roblox form on the PC.
                                              --submit only works in Full Access (Noah turns it on).
   studioctl wait [--window ID] [--text "uploaded" --text "error" ...] [--no-change] [--timeout 60] [--shot]
@@ -344,7 +344,7 @@ def main(argv=None):
                 status = it.get("status") or ("done" if it.get("done") else "?")
                 if it.get("uploaded") or it.get("done"):
                     status = "UPLOADED"
-                print(f"- {it.get('title')} [{status}]")
+                print(f"- {it.get('title')} [{status}]" + (f"  id={it['id']}" if it.get("id") else ""))
                 for p in it.get("problems") or []:
                     print(f"    ! {p}")
         elif a.cmd == "fill-item":

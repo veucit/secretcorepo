@@ -23,7 +23,8 @@ isn't enough.
 **The fast way (the plugin's Grok Bot mode is on), for each item:**
 1. `items` lists every item as text: title, description, Hair, Secret Co, and status
    (**Ready** / **Needs fix** / **Uploaded**) with any problems in plain English.
-2. `fill-item "Title"` does the whole Save to Roblox form for that item in ONE command:
+2. `fill-item "Title"` (or `fill-item item-3`, the id `items` shows, which is exact even when two
+   things have the same name) does the whole Save to Roblox form for that item in ONE command:
    - the plugin cleans and checks the item, then selects it;
    - it opens Save to Roblox;
    - it fills in the title and description and picks Hair and Secret Co;

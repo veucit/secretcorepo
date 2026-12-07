@@ -5,8 +5,10 @@
 	(http://localhost:8766 - never the internet), about once a second:
 	  - sends every staged item: title, description, Hair, Secret Co, status (Ready / Needs fix /
 	    Uploaded) and plain-English problems, so the AI can read them as cheap text
-	  - runs the commands Studio Control asks for:
+	  - gives each item a unique id (so same-named items / folders never mix up) and its Explorer path
+	  - runs the commands Studio Control asks for (by id, or by title when it's unique):
 	      select         select the item in Studio (the Explorer shows it)
+	      is_selected    is exactly this Accessory selected right now? (fill-item checks before opening)
 	      prep           clean it for Roblox's upload check, check it, select it if Ready
 	      mark_uploaded  mark it uploaded (same as the Mark uploaded button)
 	Every change is one undo step. Nothing is ever deleted except what the upload cleanup
@@ -46,17 +48,74 @@ function BotBridge.new(deps: Deps)
 	self.running = false
 	self.connected = false
 	self.cache = {} -- [wrapper] = { status, problems }
+	self.ids = setmetatable({}, { __mode = "k" }) -- [accessory] = unique id (this session)
+	self.nextId = 0
 	return self
 end
 
-local function entryByTitle(title: string)
-	local want = string.lower(title or "")
+-- A unique id per item, so two items (or an item and its folder) with the same name never mix up.
+function BotBridge:idFor(acc: Instance): string
+	local id = self.ids[acc]
+	if not id then
+		self.nextId += 1
+		id = "item-" .. self.nextId
+		self.ids[acc] = id
+	end
+	return id
+end
+
+-- Names from the top of the Explorer down to the item, e.g. {"Workspace", "Folder", "Item"}.
+local function pathOf(inst: Instance): { string }
+	local names = {}
+	local cur: Instance? = inst
+	while cur and cur ~= game do
+		table.insert(names, 1, cur.Name)
+		cur = cur.Parent
+	end
+	return names
+end
+BotBridge.pathOf = pathOf
+
+-- By id when given (exact); else by title, refusing when two items share it.
+function BotBridge:entryFor(cmd): (any, string?)
+	local want = string.lower(cmd.title or "")
+	local hits = {}
 	for _, e in Store.listItems() do
-		if e.accessory and string.lower(e.accessory.Name) == want then
-			return e
+		if e.accessory then
+			if cmd.item and self:idFor(e.accessory) == cmd.item then
+				return e, nil
+			end
+			if not cmd.item and string.lower(e.accessory.Name) == want then
+				table.insert(hits, e)
+			end
 		end
 	end
-	return nil
+	if cmd.item then
+		return nil, `No item with id {cmd.item} (run items again).`
+	end
+	if #hits > 1 then
+		return nil, `{#hits} items are called "{cmd.title}". Use the item's id (from items) instead.`
+	end
+	if #hits == 0 then
+		return nil, `No item called "{cmd.title}" in Studio.`
+	end
+	return hits[1], nil
+end
+
+-- Is exactly this accessory selected in Studio?
+local function onlySelected(acc: Instance): (boolean, string)
+	local sel = Selection:Get()
+	if #sel == 1 and sel[1] == acc then
+		return true, "selected"
+	end
+	local names = {}
+	for i, x in sel do
+		if i > 3 then
+			break
+		end
+		table.insert(names, table.concat(pathOf(x), " > ") .. " (" .. x.ClassName .. ")")
+	end
+	return false, if #sel == 0 then "nothing is selected" else "selected: " .. table.concat(names, "; ")
 end
 
 function BotBridge:check(e)
@@ -81,6 +140,7 @@ function BotBridge:snapshot()
 	for _, e in Store.listItems() do
 		if e.accessory then
 			local desc = Store.getMeta(e.wrapper, "Description")
+			self:idFor(e.accessory)
 			table.insert(raw, {
 				title = e.accessory.Name,
 				description = if type(desc) == "string" then desc else "",
@@ -98,6 +158,8 @@ function BotBridge:snapshot()
 		local uploaded = Store.getMeta(e.wrapper, "Uploaded") == true
 		local info = self.cache[e.wrapper]
 		table.insert(items, {
+			id = self:idFor(e.accessory),
+			path = pathOf(e.accessory),
 			title = it.title,
 			description = it.description,
 			category = it.category,
@@ -109,18 +171,28 @@ function BotBridge:snapshot()
 			problems = if info and not uploaded then info.problems else {},
 		})
 	end
-	local sel = Store.accessoryFrom(Selection:Get()[1])
-	return { items = items, selected = if sel then sel.Name else nil }
+	local sel = Selection:Get()
+	local acc = #sel == 1 and Store.accessoryFrom(sel[1])
+	local exact = acc and sel[1] == acc
+	return {
+		items = items,
+		selected = if acc then acc.Name else nil,
+		selected_id = if exact then self:idFor(acc) else nil, -- only when the Accessory itself is selected
+	}
 end
 
 function BotBridge:run(cmd): (boolean, string, any)
-	local e = entryByTitle(cmd.title)
+	local e, err = self:entryFor(cmd)
 	if not e then
-		return false, `No item called "{cmd.title}" in Studio.`, nil
+		return false, err or "Item not found.", nil
 	end
 	if cmd.op == "select" then
 		Selection:Set({ e.accessory })
-		return true, "selected", nil
+		local ok, msg = onlySelected(e.accessory)
+		return ok, msg, { id = self:idFor(e.accessory), path = pathOf(e.accessory) }
+	elseif cmd.op == "is_selected" then
+		local ok, msg = onlySelected(e.accessory)
+		return ok, msg, { id = self:idFor(e.accessory), path = pathOf(e.accessory) }
 	elseif cmd.op == "prep" then
 		if Store.getMeta(e.wrapper, "Uploaded") == true then
 			return false, "That item is already marked uploaded.", nil
@@ -139,6 +211,12 @@ function BotBridge:run(cmd): (boolean, string, any)
 			return false, "Needs fixing first: " .. table.concat(info.problems, " / "), info
 		end
 		Selection:Set({ e.accessory })
+		local okSel, selMsg = onlySelected(e.accessory)
+		if not okSel then
+			return false, "Ready, but Studio didn't select it (" .. selMsg .. ").", info
+		end
+		info.id = self:idFor(e.accessory)
+		info.path = pathOf(e.accessory)
 		return true, if note then "ready (" .. note .. ")" else "ready", info
 	elseif cmd.op == "mark_uploaded" then
 		Util.record("Mark uploaded (Grok Bot)", function()
@@ -190,7 +268,7 @@ function BotBridge:tick(): boolean
 		changed = true
 		local item = nil
 		if info then
-			item = { status = info.status, problems = info.problems }
+			item = { status = info.status, problems = info.problems, id = info.id, path = info.path }
 		end
 		post(self, "/plugin/result", { id = cmd.id, ok = ok, message = message, item = item })
 	end

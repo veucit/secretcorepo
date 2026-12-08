@@ -198,7 +198,7 @@ function Bounds.computeFit(
 	local scale = if opts.noScale then 1 else Bounds.fitScale(Bounds.size(item), Bounds.size(outer), margin, opts.allowGrow)
 	local scaled = Bounds.scaleAbout(item, Bounds.center(item), scale)
 	local t
-	if opts.noScale then
+	if opts.noScale and not opts.center then
 		t = Bounds.clampTranslation(scaled, outer, margin)
 		for _, a in AXES do
 			local lo = (outer.min :: any)[a] + margin

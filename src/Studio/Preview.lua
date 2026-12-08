@@ -256,10 +256,10 @@ function Preview.viewHead(angle: string?): (boolean, string)
 	local up = head.CFrame.UpVector
 	local dir = CFrame.fromAxisAngle(up, math.rad(Preview.VIEWS[name])):VectorToWorldSpace(head.CFrame.LookVector)
 	dir = (dir + up * math.tan(math.rad(12))).Unit -- a little from above, like looking at a head
-	local fov = 40
+	-- frame it at the view's own field of view (never changed: it is Noah's setting)
+	local fov = math.clamp(camera.FieldOfView, 1, 120)
 	local distance = radius / math.sin(math.rad(fov / 2)) * 1.08
 	local eye = centre + dir * distance
-	camera.FieldOfView = fov
 	camera.CFrame = CFrame.lookAt(eye, centre, up)
 	camera.Focus = CFrame.new(centre)
 	return true, "The 3D view shows the dummy's head from the " .. string.gsub(name, "_", " ") .. (if handle then ", wearing the hair." else " (no hair on it yet).")

@@ -319,7 +319,7 @@ cd helper && python3 -m unittest discover -s tests -t .   # Windows helper logic
 cd studio-control && python3 -m unittest discover -s tests -t .   # Studio Control rules + HTTP + client (194 tests, any OS)
 ```
 
-- **Unit tests** (`tests/*.spec.luau`, 206 tests, including the PNG decoder checked against
+- **Unit tests** (`tests/*.spec.luau`, 207 tests, including the PNG decoder checked against
   Pillow, the OBJ parser, plain-English messages and the helper list): the pure modules in `src/Core`, which are bounds math,
   fitting, name templating and sanitizing, color list parsing, validation rules, checklist/export,
   presets, thumbnail camera math, **color difference (CIEDE2000 against Sharma et al.'s published test
@@ -327,7 +327,7 @@ cd studio-control && python3 -m unittest discover -s tests -t .   # Studio Contr
   the description writer, hair-type placement, clipping analysis, break-even math, ID parsing/CSV and the
   market parser**. They use a small TestEZ-compatible runner (`tests/TestEZLite.luau`)
   so they run under Lune without Studio.
-- **Smoke test** (`tests/smoke.luau`, 258 checks, including Easy mode: pick → Make everything →
+- **Smoke test** (`tests/smoke.luau`, 259 checks, including Easy mode: pick → Make everything →
   results → Fix everything → tweak/remember → preview → next item → helper list → FBX path → mode switch): loads the *built* `.rbxm`, runs every module against a
   mocked Studio API, and clicks through the whole workflow in the real UI. The steps are import, master,
   fit, preview, recolors, thumbnail, validate, select next, mark uploaded, export, presets, legacy mode,

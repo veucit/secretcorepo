@@ -837,6 +837,9 @@ class WindowsDriver:
         parts = [names.get(p, p) for p in key.split("+")]
         pyautogui.hotkey(*parts)
 
+    def move(self, x, y):
+        pyautogui.moveTo(x, y)
+
     def mouse_position(self):
         p = pyautogui.position()
         return (p.x, p.y)

@@ -740,9 +740,9 @@ function EasyScreen.build(app, page)
 			local items = colorItems()
 			setStage(
 				"awaiting_thumb",
-				"Check the thumbnail (the square picture here, and the 3D view, show it). To change it, use Roblox's UGC Custom Thumbnail Tool on "
-					.. (if items[1] then items[1].Name else "one color")
-					.. ", then click Continue: every color gets the same thumbnail."
+				"Check the thumbnail of "
+					.. (if items[1] then items[1].Name else "the first color")
+					.. " (the square picture here and the 3D view show it). Tweak it with the buttons below (or studioctl thumb), then click Continue: every color gets the same thumbnail."
 			)
 			if items[1] then
 				Selection:Set({ items[1] })
@@ -897,7 +897,9 @@ function EasyScreen.build(app, page)
 					nil
 			end
 			if #state.textures == 0 then
-				return false, "No textures yet: pick them first (studioctl pick --textures).", nil
+				return false,
+					"No textures yet (Studio only keeps picked files until the plugin reloads): load them with batch-hair --textures FOLDER or studioctl pick --textures FOLDER.",
+					nil
 			end
 			batch.pauseFit = args.pause_fit ~= false
 			batch.pauseThumb = args.pause_thumb == true

@@ -324,6 +324,8 @@ def batch_hair(conf, url, key, a):
         if not r.get("ok"):
             return 2
     if a.textures:
+        conf["last_textures"] = a.textures
+        save_conf(conf)
         r = pick(url, key, None, a.textures, a.files)
         _line("textures_loaded", t0, ok=r.get("ok"), count=len(r.get("loaded") or []), files=r.get("loaded"),
               warning=r.get("warning"), error=r.get("error"))
@@ -334,6 +336,8 @@ def batch_hair(conf, url, key, a):
                                                                "restart": bool(a.restart)}})
     _line("started", t0, ok=r["ok"], message=r["message"])
     if not r["ok"]:
+        if "No textures" in str(r["message"]) and conf.get("last_textures"):
+            print(f"HINT: the last textures folder was {conf['last_textures']} - add --textures \"{conf['last_textures']}\"")
         return 2
     time.sleep(1)
     rc = follow_batch(url, key, t0, a.wait)

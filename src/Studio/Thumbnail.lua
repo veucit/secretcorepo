@@ -232,7 +232,10 @@ function Thumbnail.previewInViewport(accessory: Accessory, preset): boolean
 		local now = Thumbnail.worldCamera(accessory) or cf
 		camera.FieldOfView = fov
 		camera.CFrame = now
-		camera.Focus = CFrame.new((part :: BasePart).Position) -- Studio orbits around the hair from here
+		-- Studio turns its camera toward Focus: put it on the camera's own line of sight (as far as
+		-- the hair), or the view swings onto the Handle's centre (8 degrees off at the pause)
+		local reach = math.max((now.Position - (part :: BasePart).Position).Magnitude, 0.5)
+		camera.Focus = CFrame.new(now.Position + now.LookVector * reach)
 		viewing = { cframe = now, fov = fov }
 	end
 	put()

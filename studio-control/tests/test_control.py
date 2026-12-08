@@ -1636,7 +1636,11 @@ class DrawnDropdownTests(unittest.TestCase):
         st = self.st
 
         class D:
+            def move(self, x, y):
+                st["mouse"] = (x, y)
+
             def scroll(self, x, y, clicks):
+                st["mouse"] = (x, y)
                 st["wheel"] += 1
                 if st["open"]:
                     st["off"] = max(0, min(len(test.CREATORS) - 5, st["off"] - clicks))
@@ -1691,7 +1695,11 @@ class DrawnDropdownTests(unittest.TestCase):
         out = [("Creator", (520, 430, 600, 450)), (st["creator"], (700, 430, 820, 450)), ("Cancel", (960, 760, 1020, 780))]
         if st["open"]:
             for i, o in enumerate(self.CREATORS[st["off"]:st["off"] + 5]):
-                out.append((o, (700, 300 + 22 * i, 900, 316 + 22 * i)))
+                rc = (700, 300 + 22 * i, 900, 316 + 22 * i)
+                mx, my = st.get("mouse", (0, 0))
+                if rc[0] <= mx <= rc[2] and rc[1] - 3 <= my <= rc[3] + 3:
+                    o = "nau" if o == "Hair" else o[::-1]  # the highlighted row under the mouse reads badly
+                out.append((o, rc))
         if st["discard"]:
             out += [("Would you like to discard all changes?", (620, 500, 980, 516)),
                     ("Discard", (700, 540, 760, 556)), ("Cancel", (800, 540, 860, 556))]
@@ -1703,6 +1711,24 @@ class DrawnDropdownTests(unittest.TestCase):
         self.assertEqual(self.st["creator"], "Secret Co")
         self.assertGreater(self.st["wheel"], 0)
         self.assertEqual(self.st["keys"], [])
+
+    def test_a_row_under_the_mouse_is_read_again_once_the_mouse_moves_off(self):
+        self.CREATORS = ["Body", "Head", "Shoes", "Avatar Animations", "Back Accessory", "Dress Skirt Accessory",
+                         "Eye Makeup", "Face Accessory", "Front Accessory", "Hair", "Hat", "Jacket Accessory",
+                         "Lip Makeup", "Neck Accessory"]
+        self.fi._choose_screen(self.ctl, self.sc, {"choose": ["Creator"]}, ["Hair"], lambda m: None)
+        self.assertEqual(self.st["creator"], "Hair")
+
+    def test_one_letter_misread_counts_for_a_category_but_never_for_a_group(self):
+        self.assertTrue(self.fi._near("Hlair", "Hair"))
+        self.assertTrue(self.fi._near("Hai", "Hair"))
+        self.assertFalse(self.fi._near("Hat", "Hair"))
+        self.assertFalse(self.fi._near("nau", "Hair"))
+        self.assertFalse(self.fi._near("Secret Corp", "Secret Co"))  # names: exact only
+        self.CREATORS = ["Me", "Secret Cq", "Other"]
+        with self.assertRaises(self.fi.FillError):
+            self.fi._choose_screen(self.ctl, self.sc, {"choose": ["Creator"], "exact": True}, ["Secret Co"], lambda m: None)
+        self.assertEqual(self.st["creator"], "Me")
 
     def test_not_found_closes_the_list_without_escape(self):
         with self.assertRaises(self.fi.FillError) as e:

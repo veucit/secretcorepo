@@ -33,7 +33,7 @@ DEFAULT_RECIPE = {
         {"wait": "validation"},
         {"set": ["Title", "Name"], "value": "{title}"},
         {"set": ["Description"], "value": "{description}"},
-        {"choose": ["Creator", "Owner", "Group", "Publish As", "Upload As"], "option": "{creator}"},
+        {"choose": ["Creator", "Owner", "Group", "Publish As", "Upload As"], "option": "{creator}", "exact": True},
     ],
     # Any of these means "this is the upload form" (the Title box only appears after validation).
     "form_markers": {"edit": ["Title"], "combo": ["Content Type", "Submit As", "Asset Type", "Asset Category"]},
@@ -998,7 +998,19 @@ def _close_list(ctl, sc, px, py, lab, opened, names, note=None):
     return False
 
 
-def _choose_screen(ctl, sc, f, wants, note, max_scrolls=20):
+def _near(text, want):
+    """OCR misread by one letter ("Hlair", "Hai r"): only for one-word options of 4+ letters,
+    never for names (groups that look alike must match exactly)."""
+    a, b = _ocr_key(text).replace(" ", ""), _ocr_key(want).replace(" ", "")
+    if len(b) < 4 or " " in _norm(want) or abs(len(a) - len(b)) > 1 or not a or a[0] != b[0]:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) <= 1
+    short, long_ = (a, b) if len(a) < len(b) else (b, a)
+    return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
+
+
+def _choose_screen(ctl, sc, f, wants, note, max_scrolls=40):
     """Open the dropdown next to its label, scroll its list until the option shows, click it, and
     check the dropdown now shows it. Only an exact match counts (several groups start "Secret").
     The list is whatever text appeared when it opened (above or below the box), and it's scrolled
@@ -1025,15 +1037,19 @@ def _choose_screen(ctl, sc, f, wants, note, max_scrolls=20):
     ctl._click_screen(px, py, "left", False, sc.dlg)
     ctl.sleep(0.8)
     last, same, opened, seen = None, 0, set(), []
+    loose = not f.get("exact")  # Creator must match exactly (look-alike groups)
     for _ in range(max_scrolls + 1):
         lines = sc.read()
         for w in wants:
             hit = next((rc for t, rc in lines if _is(t, w) and abs(_cy(rc) - _cy(lab)) > 12), None)
+            if hit is None and loose:
+                hit = next((rc for t, rc in lines if key(t, rc) not in before and _near(t, w)
+                            and abs(_cy(rc) - _cy(lab)) > 12), None)
             if hit:
                 ctl._click_screen(int(_cx(hit)), int(_cy(hit)), "left", False, sc.dlg)
                 ctl.sleep(0.8)
                 after = sc.row(sc.read(), sc.label(sc.read(), f["choose"]) or lab)
-                if after and _is(after[0][0], w):
+                if after and (_is(after[0][0], w) or (loose and _near(after[0][0], w))):
                     note(f"{name}: chose \"{w}\" (checked on screen)")
                     return
                 raise FillError("fill", f"I clicked \"{w}\" in the {name} list, but the {name} box shows "
@@ -1051,7 +1067,11 @@ def _choose_screen(ctl, sc, f, wants, note, max_scrolls=20):
         last = sig
         lx = int(sum(_cx(rc) for _, rc in listed) / len(listed))
         ly = int(sum(_cy(rc) for _, rc in listed) / len(listed))
-        ctl.d.scroll(lx, ly, -5)
+        # small steps, so no row is skipped; then move the mouse off the list, so the row under it
+        # isn't highlighted when it's read ("Hair" under the mouse was read as "nau")
+        ctl.d.scroll(lx, ly, -2)
+        if hasattr(ctl.d, "move"):
+            ctl.d.move(int(_cx(lab)), int(_cy(lab)))
         ctl.sleep(0.6)
     closed = _close_list(ctl, sc, px, py, lab, opened, f["choose"], note) if opened else True
     raise FillError("fill", f"I opened the {name} list but couldn't find \"{wants[0]}\" in it"

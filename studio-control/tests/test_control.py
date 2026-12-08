@@ -1719,6 +1719,12 @@ class DrawnDropdownTests(unittest.TestCase):
         self.assertFalse(self.st["discard"])
         self.assertIn((830, 548), self.st["clicks"])  # the question's Cancel, not the form's
 
+    def test_form_text_about_discarding_clicks_nothing(self):
+        orig = self.lines
+        self.lines = lambda: orig() + [("Please discard old versions? Changes are kept.", (520, 600, 900, 616))]
+        self.assertFalse(self.fi._cancel_discard(self.ctl, self.sc))
+        self.assertEqual(self.st["clicks"], [])  # never the form's own Cancel
+
 
 class ThumbCameraTests(unittest.TestCase):
     """studioctl thumb / thumb-view: numbers are checked and clamped before the plugin sees them."""
@@ -2211,6 +2217,14 @@ class RunAllTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertFalse([b for b in sent if b["op"] == "batch_start"])
         self.assertEqual(events[0], "attached")
+
+    def test_batch_hair_for_another_hair_while_one_is_making_stops(self):
+        sent = self._fake_easy(["making"], first="busy")
+        code, out, events = self._batch(then="stop", restart=True, textures="C:\\x")
+        self.assertEqual(code, 2)
+        self.assertIn("already going", out)
+        self.assertFalse([b for b in sent if b["op"] == "batch_start"])
+        self.assertFalse([1 for p, _ in self.calls if p == "/fill-item"])
 
     def test_batch_hair_for_another_hair_while_one_waits_stops(self):
         sent = self._fake_easy(["awaiting_fit"], first="busy")

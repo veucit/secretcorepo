@@ -304,11 +304,13 @@ def batch_hair(conf, url, key, a):
     stage = e.get("stage")
     if stage in BATCH_ACTIVE:
         busy = stage in ("making", "fitting")  # can't be restarted half way: follow it
+        other = a.mesh or a.textures or (e.get("style") and a.style and e.get("style") != a.style)
         if a.restart and not busy:
             pass  # waiting for Noah: start over below
-        elif not busy and (a.mesh or a.textures or (e.get("style") and a.style and e.get("style") != a.style)):
-            print(f"STOPPED: a run for {e.get('style')} is already waiting for Noah ({stage}). Finish it "
-                  "(`continue`, then `batch-status --follow`) or start over with --restart.")
+        elif other:
+            print(f"STOPPED: a run for {e.get('style')} is already {'going' if busy else 'waiting for Noah'} ({stage}). "
+                  + ("Wait for it (`batch-status --follow`), then ask again." if busy else
+                     "Finish it (`continue`, then `batch-status --follow`) or start over with --restart."))
             return 2
         else:
             _line("attached", t0, stage=stage, style=e.get("style"),
@@ -714,7 +716,15 @@ def main(argv=None):
                 if a.cmd == "thumb":
                     post(url, key, "/thumb", {"title": a.title, "view_only": True})
                 time.sleep(1.2)  # the plugin sets the 3D view again after a moment
-                print(take_shot(conf, url, key, a.window, a.max_width, False))
+                wid = a.window
+                if wid is None:  # Studio's main window (the 3D view), not the last window used
+                    wins = get_json(url, key, "/windows")["windows"]
+                    main = [w for w in wins if "roblox studio" in (w.get("title") or "").lower()] or wins
+                    if not main:
+                        print("NOT NOW: Roblox Studio isn't open on Noah's PC.")
+                        return 2
+                    wid = max(main, key=lambda w: (w["rect"][2] - w["rect"][0]) * (w["rect"][3] - w["rect"][1]))["id"]
+                print(take_shot(conf, url, key, wid, a.max_width, False))
         elif a.cmd == "thumb-info":
             r = post(url, key, "/thumb-info", {"title": a.title})
             print(r["message"])

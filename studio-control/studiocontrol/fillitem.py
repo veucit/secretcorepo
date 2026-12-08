@@ -962,18 +962,18 @@ def _radio_screen(ctl, sc, f, wants, note):
 
 def _cancel_discard(ctl, sc, note=None):
     """Roblox's upload form asks "Would you like to discard all changes?" when it gets Escape.
-    If that question is showing, answer Cancel - never Discard - so the filled form stays."""
+    If that question is showing, answer its Cancel - never Discard, never the form's own Cancel -
+    so the filled form stays. Nothing is clicked unless the question and its Discard button show."""
     lines = sc.read()
-    if not any("discard" in _norm(t) for t, _ in lines):
+    asks = [rc for t, rc in lines if "discard" in _norm(t).lower() and "?" in t]
+    btns = [rc for t, rc in lines if _is(t, "Discard")]
+    if not asks or not btns:
         return False
-    asks = [rc for t, rc in lines if "discard" in _norm(t) and "?" in t or "changes" in _norm(t)]
-    near = asks[0] if asks else None
-    cancels = [rc for t, rc in lines if _is(t, "Cancel")]
-    if near is not None:  # the dialog's own Cancel: below the question, not the form's Cancel
-        cancels.sort(key=lambda rc: abs(_cy(rc) - _cy(near)) + abs(_cx(rc) - _cx(near)))
+    d = btns[-1]  # the dialog's lines come after the form's
+    cancels = [rc for t, rc in lines if _is(t, "Cancel") and abs(_cy(rc) - _cy(d)) <= 12]  # on Discard's row
     if not cancels:
         return False
-    rc = cancels[0]
+    rc = min(cancels, key=lambda r: abs(_cx(r) - _cx(d)))
     ctl._click_screen(int(_cx(rc)), int(_cy(rc)), "left", False, sc.dlg)
     ctl.sleep(0.6)
     if note:
@@ -981,9 +981,13 @@ def _cancel_discard(ctl, sc, note=None):
     return True
 
 
-def _close_list(ctl, sc, px, py, lab, opened, note=None):
+def _close_list(ctl, sc, px, py, lab, opened, names, note=None):
     """Close an open dropdown without choosing: click its box again, then (if it's still open) the
-    field's label. Never Escape: on Roblox's upload form Escape asks to discard everything."""
+    field's label. Never Escape: on Roblox's upload form Escape asks to discard everything. Only
+    clicks where the field still is (if the form moved, it clicks nothing)."""
+    now = sc.label(sc.read(), names)
+    if not now or abs(_cy(now) - _cy(lab)) > 8 or abs(_cx(now) - _cx(lab)) > 8:
+        return False
     for x, y in ((px, py), (int(_cx(lab)), int(_cy(lab)))):
         ctl._click_screen(x, y, "left", False, sc.dlg)
         ctl.sleep(0.6)
@@ -1036,13 +1040,11 @@ def _choose_screen(ctl, sc, f, wants, note, max_scrolls=20):
                                         f"\"{after[0][0] if after else '(nothing)'}\".", detail="not_chosen")
         # the open list: text that wasn't there before it opened (it may open above the box)
         listed = [(t, rc) for t, rc in lines if key(t, rc) not in before and abs(_cy(rc) - _cy(lab)) > 12]
-        if not listed:  # nothing new: fall back to text below the box, in line with it
-            listed = [(t, rc) for t, rc in lines if _cy(rc) > py + 8 and abs(_cx(rc) - px) < 260]
+        if not listed:
+            break  # no list opened (or nothing new in it): never scroll the form itself
         opened |= {key(t, rc) for t, rc in listed}
         seen += [t for t, _ in listed if t not in seen]
         sig = tuple(t for t, _ in listed)
-        if not listed:
-            break
         same = same + 1 if sig == last else 0
         if same >= 2:
             break  # scrolling doesn't change it any more: the end of the list
@@ -1051,7 +1053,7 @@ def _choose_screen(ctl, sc, f, wants, note, max_scrolls=20):
         ly = int(sum(_cy(rc) for _, rc in listed) / len(listed))
         ctl.d.scroll(lx, ly, -5)
         ctl.sleep(0.6)
-    closed = _close_list(ctl, sc, px, py, lab, opened, note)
+    closed = _close_list(ctl, sc, px, py, lab, opened, f["choose"], note) if opened else True
     raise FillError("fill", f"I opened the {name} list but couldn't find \"{wants[0]}\" in it"
                             + ("" if closed else " (and the list may still be open: check the form)") + ".",
                     detail="no_option", seen=seen[:60])

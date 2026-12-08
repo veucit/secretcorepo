@@ -192,6 +192,7 @@ return function(t)
 			local moved = ThumbnailMath.normalize({ name = "Front 3/4", yaw = 28, pitch = 10, zoom = 1, fov = 32, fill = 0.8 })
 			expect(moved.fov).to.equal(70)
 			expect(moved.pitch).to.equal(ThumbnailMath.BuiltIn[1].pitch) -- today's built-in, whole
+			expect(moved.fill).to.equal(ThumbnailMath.BuiltIn[1].fill) -- not the old 0.8
 			expect(ThumbnailMath.normalize({ name = "Custom", yaw = 5, pitch = 3, zoom = 1, fov = 32 }).yaw).to.equal(5)
 			expect(ThumbnailMath.normalize({ yaw = 28, pitch = 10, zoom = 1, fov = 50, fovChecked = true }).fov).to.equal(50)
 			-- the test hair (Handle 1.75 x 0.656 x 1.5): v1.15 put the camera 5.35 studs away; at 70

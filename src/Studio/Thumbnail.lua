@@ -215,9 +215,12 @@ function Thumbnail.previewInViewport(accessory: Accessory, preset): boolean
 	if not camera or not cf or not part then
 		return false
 	end
-	if not savedCamera or Thumbnail.userMovedAway(camera) then
-		-- remember Noah's own view (again if he moved the view since our last preview)
+	if not savedCamera then
 		savedCamera, savedFocus, savedFov = camera.CFrame, camera.Focus, camera.FieldOfView
+	elseif Thumbnail.userMovedAway(camera) then
+		-- Noah moved the view since our last preview: that's his view now (his FOV is still the
+		-- one we saved: the live one is ours)
+		savedCamera, savedFocus = camera.CFrame, camera.Focus
 	end
 	local fov = if preset and preset.fov then preset.fov else camera.FieldOfView
 	viewToken += 1
@@ -258,9 +261,14 @@ function Thumbnail.restoreViewport()
 	viewToken += 1
 	local camera = Workspace.CurrentCamera
 	-- only put the view back if it still shows our thumbnail camera: if Noah moved it, leave it
+	local shownFov = viewing and viewing.fov
 	local moved = viewing == nil or (camera ~= nil and Thumbnail.userMovedAway(camera))
 	viewing = nil
-	if camera and savedCamera and not moved then
+	if camera and savedCamera and moved then
+		if shownFov and math.abs(camera.FieldOfView - shownFov) < 0.01 then
+			camera.FieldOfView = savedFov or 70 -- he moved, but the field of view is still ours
+		end
+	elseif camera and savedCamera then
 		camera.CFrame = savedCamera
 		if savedFocus then
 			camera.Focus = savedFocus

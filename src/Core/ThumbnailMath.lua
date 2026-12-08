@@ -247,7 +247,8 @@ function ThumbnailMath.normalize(p: any): Preset
 		if b then
 			local fill, lift = t.fill, t.lift -- set per hair type on top of the preset: keep them
 			t = table.clone(b)
-			t.fill = if fill ~= nil then fill else b.fill
+			-- 0.8 was the old built-in's own fill, not a hair type's
+			t.fill = if fill ~= nil and fill ~= 0.8 then fill else b.fill
 			t.lift = lift
 		end
 	end

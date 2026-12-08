@@ -121,10 +121,11 @@ translucent box: green means inside bounds, red means outside. The label shows t
 - Rotating after a tight fit can push the corners out. Click **Fit inside bounds** again.
 
 **Auto-fit by hair type.** Pick a **Hair type** (Short messy, Wolfcut, Long wavy, Pigtails, Bun) and
-click **Auto-fit (type + bounds)**. It scales the hair to a typical width for that type, centers it on
-the head with the right lift and pull-back, then snaps it inside the bounds. Fine-tune with the nudge
-and scale buttons, then click **Remember my tweak**: the next Auto-fit of that hair type (any style,
-and every bulk import) starts from your adjustment. The preset numbers are starting points; tune them
+click **Auto-fit (type + bounds)**. It never resizes the hair (Noah's meshes keep their size): it
+centers it on the head with the right lift and pull-back for that type, then nudges it inside the
+bounds (if it's bigger than the bounds it says so and leaves it to you). Fine-tune with the nudge
+buttons, then click **Remember my tweak**: the next Auto-fit of that hair type (any style, and every
+bulk import) starts from your adjustment's position. The preset numbers are starting points; tune them
 in `src/Core/HairTypes.lua` if your artist's meshes differ.
 
 **Multi-avatar check.** Click **Run multi-avatar check** to line up Classic, R15 default, Slender,

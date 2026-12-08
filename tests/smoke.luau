@@ -1717,6 +1717,33 @@ local okRun, runMsg = bot:run({ op = "batch_start", args = { style = "Bob", hair
 check(okRun, "batch_start: " .. tostring(runMsg))
 einfo = bot:snapshot().easy
 check(einfo.stage == "awaiting_fit", "pauses for the fit: " .. einfo.stage .. " - " .. einfo.message)
+local function headInView()
+	local rigM = nil
+	for _, m in Methods.GetChildren(Workspace) do
+		if Methods.IsA(m, "Model") and Methods.FindFirstChild(m, "Head") and Methods.FindFirstChildWhichIsA(m, "Humanoid") then
+			rigM = m
+		end
+	end
+	local head = rigM and Methods.FindFirstChild(rigM, "Head")
+	if not head then
+		return false, "no dummy head"
+	end
+	local toHead = (head.Position - camera.CFrame.Position).Unit
+	local angle = math.deg(math.acos(math.clamp(toHead:Dot(camera.CFrame.LookVector), -1, 1)))
+	return angle < 15 and (head.Position - camera.CFrame.Position).Magnitude < 12, string.format("%.1f deg, %.1f studs", angle, (head.Position - camera.CFrame.Position).Magnitude), head
+end
+local inView, viewWhy = headInView()
+check(inView, "at the fit pause the 3D view already looks at the dummy's head (no F needed): " .. tostring(viewWhy))
+check(string.find(einfo.message, "press F", 1, true) == nil, "the fit pause message no longer says press F")
+camera.CFrame = CFrame.new(100, 100, 100)
+local okFv, fvMsg = bot:run({ op = "fit_view", args = { angle = "side" } })
+local inView2, why2, headPart = headInView()
+check(okFv and inView2 and string.find(fvMsg, "side", 1, true) ~= nil, "fit_view points the 3D view at the head again: " .. tostring(fvMsg) .. " " .. tostring(why2))
+local sideDot = headPart and math.abs((headPart.Position - camera.CFrame.Position).Unit:Dot(headPart.CFrame.LookVector))
+check(sideDot and sideDot < 0.5, "...from the side")
+local selBefore = Selection:Get()
+local okFront = bot:run({ op = "fit_view", args = { angle = "front" } })
+check(okFront and #Selection:Get() == #selBefore and Selection:Get()[1] == selBefore[1], "fit_view selects nothing (only the camera moves)")
 check(#einfo.textures == 2 and einfo.textures[2].color == "Pink Pastel", "color names from the files (Pink Pastel)")
 check(easyLabel("Continue") ~= nil or true, "Continue shown")
 local bobItems = {}
@@ -1847,6 +1874,8 @@ appInstance.easy.state.mesh = nil
 local okNoMesh, noMeshMsg = bot:run({ op = "batch_start", args = { style = "Bob", pause_fit = false } })
 check(okNoMesh and string.find(noMeshMsg, "existing Bob master", 1, true) ~= nil, "no mesh: uses the existing master hair: " .. tostring(noMeshMsg))
 check(bot:snapshot().easy.stage == "done", "...and the run finishes: " .. bot:snapshot().easy.message)
+local runFit = bot:snapshot().easy.fit
+check(runFit and runFit.resized == false and runFit.size_before[1] == runFit.size_after[1] and runFit.size_before[2] == runFit.size_after[2] and runFit.size_before[3] == runFit.size_after[3], "batch status reports the fit kept the hair's size")
 
 -- learn from Marketplace hairs: load by id, measure, destroy; only numbers are kept
 bot.deps.presets = function()
@@ -1928,10 +1957,17 @@ check(showInfo.data.ShortMessy.profile == nil and showInfo.data.ShortMessy.built
 local AutoFitM = requireModule(rootScript.Studio.AutoFit)
 local HairTypesM = requireModule(rootScript.Core.HairTypes)
 local probe = Methods.Clone(Store.getMaster("Bob"))
-local lastFit = AutoFitM.apply(probe, appInstance:fitSettings(), "Wolfcut", nil)
-local learnedW = learnInfo.data.profile.width.median
+local probeHandle = Methods.FindFirstChild(probe, "Handle")
+local probeSize = probeHandle.Size
+-- the remembered tweak's scale is ignored too: only its offset moves the hair
+local lastFit = AutoFitM.apply(probe, appInstance:fitSettings(), "Wolfcut", { scale = 1.4, offset = { x = 0, y = 0, z = 0 } })
+local learnedTop = learnInfo.data.profile.top_above.median
+local learnedBack = learnInfo.data.profile.back.median
 check(lastFit and lastFit.learned == 3, "auto-fit says it used 3 marketplace hairs")
-check(lastFit and math.abs((lastFit.autoBox.max.x - lastFit.autoBox.min.x) - learnedW * lastFit.sf) < 1e-3, "auto-fit width = the learned median")
+check((probeHandle.Size - probeSize).Magnitude < 1e-9 and lastFit.resized == false, "Noah's rule: auto-fit never resizes the hair (learned width and tweak scale ignored)")
+check(lastFit and math.abs(lastFit.autoBox.max.y - learnedTop * lastFit.sf) < 1e-3, "the hair's top sits at the learned height above the head")
+check(lastFit and math.abs((lastFit.autoBox.min.z + lastFit.autoBox.max.z) / 2 - learnedBack * lastFit.sf) < 1e-3, "...and at the learned depth")
+check(math.abs((lastFit.autoBox.max.x - lastFit.autoBox.min.x) - (lastFit.sizeBefore.x)) < 0.5, "auto box keeps the hair's own width")
 local lastShort = AutoFitM.apply(Methods.Clone(Store.getMaster("Bob")), appInstance:fitSettings(), "ShortMessy", nil)
 check(lastShort and lastShort.learned == nil, "other hair types keep the built-in numbers")
 check(HairTypesM.get("Wolfcut").width == 1.75, "the built-in preset itself is untouched")
@@ -1999,6 +2035,35 @@ button("Advanced tools ▸").Activated:Fire()
 check(advancedHolder.Visible == true and easyHolder.Visible == false and settingsStore["SecretCoUGCSetup_v1_mode"] == "Advanced", "Advanced tools opens the tabs (remembered)")
 button("◂ Back to easy mode").Activated:Fire()
 check(easyHolder.Visible == true and settingsStore["SecretCoUGCSetup_v1_mode"] == "Easy", "back to easy mode")
+
+print("\n[AI helper mode after a restart]")
+do
+	-- Studio restarts (e.g. after a crash) with the panel closed: helper mode was on, so it starts
+	settingsStore["SecretCoUGCSetup_v1_botMode"] = true
+	local BotBridgeM = requireModule(rootScript.Studio.BotBridge)
+	local realStart = BotBridgeM.start
+	BotBridgeM.start = function(self) -- the real loop never ends here (task.wait returns at once)
+		self.running = true
+	end
+	local before = appInstance
+	appInstance = nil
+	widget.Enabled = false
+	local again = luau.load(rootScript.Source, { debugName = "init2", environment = makeEnv(rootScript) })
+	again()
+	check(appInstance ~= nil and appInstance ~= before, "the plugin starts its app at load when helper mode was on")
+	check(appInstance and appInstance.bot.running == true, "...and AI helper mode is running without opening the panel")
+	check(widget.Enabled == false, "...the panel stays closed")
+	if appInstance then
+		appInstance.bot.running = false
+	end
+	settingsStore["SecretCoUGCSetup_v1_botMode"] = false
+	appInstance = nil
+	local third = luau.load(rootScript.Source, { debugName = "init3", environment = makeEnv(rootScript) })
+	third()
+	check(appInstance == nil, "with helper mode off, nothing starts until the panel is opened")
+	appInstance = before
+	BotBridgeM.start = realStart
+end
 
 print("\n[Theme + unload]")
 themeChanged:Fire()

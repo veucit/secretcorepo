@@ -62,6 +62,15 @@ end)
 if widget.Enabled then
 	ensureApp()
 	button:SetActive(true)
+else
+	-- AI helper mode was on last time (e.g. before Studio crashed or restarted): start it now,
+	-- without waiting for the panel to be opened. The panel stays closed.
+	local okBot, botOn = pcall(function()
+		return plugin:GetSetting(Constants.SETTINGS_KEY .. "_botMode")
+	end)
+	if okBot and botOn == true then
+		ensureApp()
+	end
 end
 
 -- Bindable hotkey (File > Advanced > Customize Shortcuts > "Prep next UGC item"). No default key,

@@ -185,18 +185,29 @@ end
 --[[
 	Full "fit inside bounds": scale down about the item's center if needed, then nudge inside.
 	options.center = true centers the item in the box instead of the minimal nudge.
+	options.noScale = true never resizes (Noah's rule for his hairs): only the minimal move, and an
+	axis where the item is bigger than the box is left where it is (fits = false says so).
 ]]
 function Bounds.computeFit(
 	item: Box,
 	outer: Box,
-	options: { margin: number?, allowGrow: boolean?, center: boolean? }?
+	options: { margin: number?, allowGrow: boolean?, center: boolean?, noScale: boolean? }?
 ): FitResult
 	local opts = options or {}
 	local margin = opts.margin or 0.02
-	local scale = Bounds.fitScale(Bounds.size(item), Bounds.size(outer), margin, opts.allowGrow)
+	local scale = if opts.noScale then 1 else Bounds.fitScale(Bounds.size(item), Bounds.size(outer), margin, opts.allowGrow)
 	local scaled = Bounds.scaleAbout(item, Bounds.center(item), scale)
 	local t
-	if opts.center then
+	if opts.noScale then
+		t = Bounds.clampTranslation(scaled, outer, margin)
+		for _, a in AXES do
+			local lo = (outer.min :: any)[a] + margin
+			local hi = (outer.max :: any)[a] - margin
+			if (scaled.max :: any)[a] - (scaled.min :: any)[a] > hi - lo then
+				(t :: any)[a] = 0 -- too big on this axis: keep where it was put
+			end
+		end
+	elseif opts.center then
 		local ic, oc = Bounds.center(scaled), Bounds.center(outer)
 		t = { x = oc.x - ic.x, y = oc.y - ic.y, z = oc.z - ic.z }
 	else

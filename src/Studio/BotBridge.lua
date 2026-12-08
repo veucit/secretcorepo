@@ -13,6 +13,7 @@
 	      deselect       clear the selection (so fill-item can tell whether its click selected the item)
 	      prep           clean it for Roblox's upload check, check it, select it if Ready
 	      mark_uploaded  mark it uploaded (same as the Mark uploaded button)
+	      fit_view       point the 3D view at the dummy's head wearing the hair (only the camera moves)
 	      learn_hairs    measure public Marketplace hairs by catalog id (numbers only; see MarketLearn)
 	      open_save      select it and open Studio's own Save to Roblox window for it
 	                     (plugin:SaveSelectedToRoblox - the same window as Explorer > Save to Roblox;
@@ -210,6 +211,7 @@ BotBridge.OPS = {
 	"batch_status",
 	"continue",
 	"learn_hairs",
+	"fit_view",
 }
 -- handled by the easy screen's hands-free run (no item needed)
 local EASY_OPS = { pick_mesh = true, pick_textures = true, batch_start = true, batch_status = true, continue = true }
@@ -294,6 +296,17 @@ function BotBridge:run(cmd): (boolean, string, any)
 	if cmd.op == "deselect" then -- needs no item
 		Selection:Set({})
 		return true, "nothing selected", nil
+	end
+	if cmd.op == "fit_view" then -- needs no item: only the camera moves (and the dummy is shown)
+		local easy = self.deps.easy and self.deps.easy()
+		if not easy or not easy.fitView then
+			return false, "Open the plugin's easy screen in Studio (not Advanced tools) first.", nil
+		end
+		if busy() then
+			return false, "Studio is busy with another step. Try again in a moment.", nil
+		end
+		local angle = if type(cmd.args) == "table" and type(cmd.args.angle) == "string" then cmd.args.angle else nil
+		return easy.fitView(angle)
 	end
 	if cmd.op == "learn_hairs" then -- needs no item
 		return self:learnHairs(type(cmd.args) == "table" and cmd.args or {})

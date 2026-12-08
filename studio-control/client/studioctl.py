@@ -37,6 +37,10 @@ PC and answers in one line. Use `text` before `shot`; screenshots cost the most.
   studioctl thumb-view "Title" [--shot]      point Studio's 3D view through its thumbnail camera
                                              (--shot: and take a screenshot; the thumbnail is the
                                              square in the middle of the 3D view, full height)
+  studioctl fit-view [--angle three_quarter|front|side|back|other_side] [--shot]
+                                             point Studio's 3D view at the dummy's head wearing the
+                                             hair (only the camera moves; nothing is selected, no F).
+                                             --shot: and screenshot Studio's main window.
   studioctl learn --type Wolfcut ID [ID ...]  measure public Marketplace hairs of that type (ids or
                                              catalog links, at most 15 at a time). The plugin loads
                                              each with Roblox's InsertService (never into the place),
@@ -281,7 +285,13 @@ def follow_batch(url, key, t0, wait):
         stage = e.get("stage")
         if stage != last:
             extra = {"thumb_view": e.get("thumb_view")} if stage == "awaiting_thumb" else {}
+            fit = e.get("fit")
+            if fit and stage in ("awaiting_fit", "fitting", "awaiting_thumb", "done"):
+                extra["fit"] = fit  # never resized: size_before == size_after unless "resized" says otherwise
             _line(stage or "unknown", t0, message=e.get("message"), made=e.get("made"), **extra)
+            if fit and fit.get("resized") and stage in ("awaiting_fit", "done"):
+                print(f"SIZE CHANGED: the hair went from {fit.get('size_before')} to {fit.get('size_after')}. "
+                      "Auto-fit must never resize Noah's hair: tell Claude.")
             last, since, beat = stage, time.time(), time.time()
         if stage == "done":
             return 0
@@ -335,21 +345,40 @@ def batch_hair(conf, url, key, a):
         _line("mesh_loaded", t0, ok=r.get("ok"), files=r.get("loaded"), error=r.get("error"))
         if not r.get("ok"):
             return 2
-    if a.textures:
-        r = pick(url, key, None, a.textures, a.files)
-        _line("textures_loaded", t0, ok=r.get("ok"), count=len(r.get("loaded") or []), files=r.get("loaded"),
+    def load_textures(folder, files, step):
+        r = pick(url, key, None, folder, files)
+        _line(step, t0, ok=r.get("ok"), folder=folder, count=len(r.get("loaded") or []), files=r.get("loaded"),
               warning=r.get("warning"), error=r.get("error"))
-        if not r.get("ok"):
+        if r.get("ok"):
+            conf["last_textures"] = folder  # only a folder that worked
+            conf["last_texture_files"] = files or None
+            save_conf(conf)
+        return bool(r.get("ok"))
+
+    if a.textures:
+        if not load_textures(a.textures, a.files, "textures_loaded"):
             return 2
-        conf["last_textures"] = a.textures  # only a folder that worked
-        save_conf(conf)
-    r = post(url, key, "/easy", {"op": "batch_start", "args": {"style": a.style, "hair_type": a.type,
-                                                               "pause_fit": not a.no_pause_fit, "pause_thumb": a.pause_thumb,
-                                                               "restart": bool(a.restart)}})
-    _line("started", t0, ok=r["ok"], message=r["message"])
+    elif not e.get("textures") and conf.get("last_textures"):
+        # Studio forgets picked files when the plugin reloads: load the last folder again by itself
+        if not load_textures(conf["last_textures"], conf.get("last_texture_files"), "textures_reloaded"):
+            print(f"STOPPED: couldn't load the last textures folder again ({conf['last_textures']}). "
+                  "Give --textures FOLDER.")
+            return 2
+
+    def start():
+        r = post(url, key, "/easy", {"op": "batch_start", "args": {"style": a.style, "hair_type": a.type,
+                                                                   "pause_fit": not a.no_pause_fit, "pause_thumb": a.pause_thumb,
+                                                                   "restart": bool(a.restart)}})
+        _line("started", t0, ok=r["ok"], message=r["message"])
+        return r
+    r = start()
+    if not r["ok"] and "No textures" in str(r["message"]) and not a.textures and conf.get("last_textures"):
+        # the plugin had textures listed but lost the files (e.g. it reloaded): load them again, once
+        if load_textures(conf["last_textures"], conf.get("last_texture_files"), "textures_reloaded"):
+            r = start()
     if not r["ok"]:
-        if "No textures" in str(r["message"]) and conf.get("last_textures"):
-            print(f"HINT: the last textures folder was {conf['last_textures']} - add --textures \"{conf['last_textures']}\"")
+        if "No textures" in str(r["message"]):
+            print("HINT: give the folder once with --textures FOLDER; after that batch-hair remembers it.")
         return 2
     time.sleep(1)
     rc = follow_batch(url, key, t0, a.wait)
@@ -523,6 +552,20 @@ def take_shot(conf, url, key, window, max_width, png_format):
     return path + "\n" + f"window {wid} \"{title}\" - click coordinates are pixels in this image (scale {h.get('x-scale')})"
 
 
+def main_window_shot(conf, url, key, a):
+    """Screenshot Studio's main window (the 3D view), not the last window used."""
+    wid = a.window
+    if wid is None:
+        wins = get_json(url, key, "/windows")["windows"]
+        main = [w for w in wins if "roblox studio" in (w.get("title") or "").lower()] or wins
+        if not main:
+            print("NOT NOW: Roblox Studio isn't open on Noah's PC.")
+            return 2
+        wid = max(main, key=lambda w: (w["rect"][2] - w["rect"][0]) * (w["rect"][3] - w["rect"][1]))["id"]
+    print(take_shot(conf, url, key, wid, a.max_width, False))
+    return 0
+
+
 def pick_window(conf, url, key, given):
     if given is not None:
         return given
@@ -598,6 +641,11 @@ def main(argv=None):
     sub.add_parser("continue")
     p = sub.add_parser("thumb-info")
     p.add_argument("title", help="item title or id")
+    p = sub.add_parser("fit-view")
+    p.add_argument("--angle", default="three_quarter", choices=["three_quarter", "front", "side", "back", "other_side"])
+    p.add_argument("--shot", action="store_true", help="and take a screenshot")
+    p.add_argument("--window", type=int)
+    p.add_argument("--max-width", type=int)
     p = sub.add_parser("learn")
     p.add_argument("ids", nargs="*", help="catalog ids or catalog links")
     p.add_argument("--type", dest="hair_type", help="hair type, e.g. Wolfcut")
@@ -848,15 +896,15 @@ def main(argv=None):
                 if a.cmd == "thumb":
                     post(url, key, "/thumb", {"title": a.title, "view_only": True})
                 time.sleep(1.2)  # the plugin sets the 3D view again after a moment
-                wid = a.window
-                if wid is None:  # Studio's main window (the 3D view), not the last window used
-                    wins = get_json(url, key, "/windows")["windows"]
-                    main = [w for w in wins if "roblox studio" in (w.get("title") or "").lower()] or wins
-                    if not main:
-                        print("NOT NOW: Roblox Studio isn't open on Noah's PC.")
-                        return 2
-                    wid = max(main, key=lambda w: (w["rect"][2] - w["rect"][0]) * (w["rect"][3] - w["rect"][1]))["id"]
-                print(take_shot(conf, url, key, wid, a.max_width, False))
+                return main_window_shot(conf, url, key, a)
+        elif a.cmd == "fit-view":
+            r = post(url, key, "/fit-view", {"angle": a.angle})
+            print(("OK: " if r["ok"] else "NOT NOW: ") + str(r["message"]))
+            if not r["ok"]:
+                return 2
+            if a.shot:
+                time.sleep(0.5)
+                return main_window_shot(conf, url, key, a)
         elif a.cmd == "learn":
             return learn(url, key, a)
         elif a.cmd == "thumb-info":

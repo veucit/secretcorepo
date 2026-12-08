@@ -105,14 +105,19 @@ end
 --[[
 	Scale down if needed and move the item inside the bounds box.
 	options.center: center it in the box (used on first conversion when there is no rig placement).
+	options.noScale: only move it, never resize (everything automatic uses this: Noah's rule).
 ]]
-function Fitter.fitInside(accessory: Instance, s: Settings, options: { center: boolean?, margin: number? }?)
+function Fitter.fitInside(accessory: Instance, s: Settings, options: { center: boolean?, margin: number?, noScale: boolean? }?)
 	local item = Fitter.itemBox(accessory, s.attachment)
 	local box = Fitter.boundsBox(s)
 	if not item or not box then
 		return nil
 	end
-	local fit = Bounds.computeFit(item, box, { margin = options and options.margin or 0.02, center = options and options.center })
+	local fit = Bounds.computeFit(
+		item,
+		box,
+		{ margin = options and options.margin or 0.02, center = options and options.center, noScale = options and options.noScale }
+	)
 	if fit.scale < 1 - 1e-6 then
 		Fitter.scale(accessory, fit.scale)
 	end

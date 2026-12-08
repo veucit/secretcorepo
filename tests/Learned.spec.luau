@@ -46,7 +46,21 @@ return function(t)
 			})
 			expect(p.n).to.equal(4)
 			expect(table.find(p.used, 5)).to.equal(nil)
+			expect(p.dropped).to.deepEqual({ 5 })
 			expect(p.width.median < 1.8).to.equal(true)
+		end)
+		it("keeps the natural spread of real hairs (Noah's 5 Wolfcuts from 1.18)", function()
+			local p = Learned.aggregate({
+				sample(7733146978, 1.95, 0.22, 0.05),
+				sample(15089852977, 2.15, 0.44, 0.01),
+				sample(15728271241, 2.24, 0.65, 0.07),
+				sample(17274655265, 2.46, 0.46, 0.03),
+				sample(15775264457, 2.04, 0.47, 0.11),
+			})
+			expect(p.n).to.equal(5)
+			expect(#p.dropped).to.equal(0)
+			expect(p.topAbove.median).to.be.near(0.46, 1e-6)
+			expect(p.back.median).to.be.near(0.05, 1e-6)
 		end)
 		it("is nil with no samples", function()
 			expect(Learned.aggregate({})).to.equal(nil)

@@ -1,10 +1,12 @@
 --[[
 	AutoFit: hair-type presets applied to an accessory, then snapped inside the bounds.
 
+	NEVER resizes the hair (Noah's rule): only where it sits.
 	1. HairTypes.place (with the numbers learned from Marketplace hairs, when 3+ were measured
-	   for this type): scale to the preset width, center on the head (X), top at the preset
-	   height above HairAttachment, preset depth bias (+ your remembered tweak).
-	2. Fitter.fitInside: the minimal scale/move to be inside the Roblox bounds.
+	   for this type): center on the head (X), top at the preset height above HairAttachment,
+	   preset depth bias (+ the position part of your remembered tweak).
+	2. Fitter.fitInside without scaling: the minimal move to be inside the Roblox bounds. If the
+	   hair is bigger than the bounds it stays where it was put and `inside` is false.
 	The pre-snap result is returned so "Remember my tweak" can compare your manual edits to it.
 ]]
 
@@ -18,7 +20,16 @@ local Learned = require(Core.Learned)
 
 local AutoFit = {}
 
-export type Last = { hairType: string, autoBox: Bounds.Box, sf: number, learned: number? }
+export type Last = {
+	hairType: string,
+	autoBox: Bounds.Box,
+	sf: number,
+	learned: number?,
+	sizeBefore: { x: number, y: number, z: number }?,
+	sizeAfter: { x: number, y: number, z: number }?,
+	resized: boolean?, -- always false: auto-fit never resizes (Noah's rule); kept so a change would show
+	inside: boolean?, -- inside Roblox's bounds after placing (false = bigger than the box: Noah decides)
+}
 
 -- hairType -> Learned.Profile? (numbers measured from Marketplace hairs). The app sets it.
 AutoFit.learnedFor = nil :: ((string) -> any)?
@@ -41,13 +52,24 @@ function AutoFit.apply(accessory: Accessory, fitSettings, hairType: string, twea
 		return nil, "No Handle/attachment or unknown bounds"
 	end
 	local sf = HairTypes.scaleFactor(box)
-	local step = HairTypes.place(item, preset, sf, tweak)
-	if math.abs(step.scale - 1) > 1e-6 then
-		Fitter.scale(accessory, step.scale)
-	end
+	local handle = Util.findHandle(accessory)
+	local before = if handle then handle.Size else nil
+	-- Noah's rule: his hair meshes are never resized. Auto-fit (built-in or learned numbers) only
+	-- sets where the hair sits: its top height above the head and how far back.
+	local step = HairTypes.place(item, preset, sf, tweak, true)
 	Fitter.nudge(accessory, fitSettings.attachment, Util.toVector3(step.translation))
-	Fitter.fitInside(accessory, fitSettings)
-	return { hairType = hairType, autoBox = step.resultBox, sf = sf, learned = if usedLearned then profile.n else nil }, nil
+	local fit = Fitter.fitInside(accessory, fitSettings, { noScale = true })
+	local after = if handle then handle.Size else nil
+	return {
+		hairType = hairType,
+		autoBox = step.resultBox,
+		sf = sf,
+		learned = if usedLearned then profile.n else nil,
+		sizeBefore = if before then Util.toTable(before) else nil,
+		sizeAfter = if after then Util.toTable(after) else nil,
+		resized = before ~= nil and after ~= nil and (before - after).Magnitude > 1e-6,
+		inside = fit == nil or fit.fits,
+	}, nil
 end
 
 -- Tweak = difference between the last auto result and the accessory as it is now.

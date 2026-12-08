@@ -72,9 +72,18 @@ When Noah gives you one hair mesh and several color textures (in his Downloads f
   `bob_pink_pastel.png`), puts it on the dummy, then **waits for Noah to check the fit**. Tell
   Noah: "The fit is on the dummy - adjust it if you like, then click Continue in the plugin (or
   tell me)". If he tells you instead, run `./studioctl.exe continue`.
+- **Noah's rule: his hair is never resized.** Auto-fit (built-in or learned numbers) only sets
+  where the hair sits (top height above the head, how far back), then nudges it inside Roblox's
+  bounds without scaling. If it's bigger than the bounds, the run says so and Noah decides.
+  Each stage line carries `fit` (`size_before`, `size_after`, `resized`, `inside_bounds`); a
+  `SIZE CHANGED` line means something resized it: tell Noah and stop.
+- At the fit pause the 3D view already looks at the dummy's head. `fit-view [--angle
+  three_quarter|front|side|back|other_side] --shot` looks again (and screenshots). Don't select
+  PreviewItem and press F: that can rename it.
 - Hair types: ShortMessy, Wolfcut, LongWavy, Pigtails, Bun.
 - No `--mesh`: it uses that style's existing master hair, else the hair Noah selected in Studio's
-  Explorer.
+  Explorer. No `--textures`: if the plugin has none (Studio forgets picked files when the plugin
+  reloads), it loads the last folder that worked again by itself (`textures_reloaded`).
 - Running batch-hair again while a run is going or waiting for Noah **follows that run** (it
   doesn't start over). `--restart` starts over. `batch-status` shows where it is;
   `batch-status --follow` prints each stage until it's done.
@@ -114,8 +123,9 @@ the id and the name are kept, in the plugin's settings on Noah's PC. Nothing is 
 Never reuse, copy or upload anything from another creator's item.
 
 Each id says what it measured or why it wasn't used (not a hair, won't load, odd size). From 3
-hairs of a type on, auto-fit for that type starts from their medians (outliers dropped); Noah's
-remembered tweak still applies on top, and bounds are still snapped. `--reset` goes back to the
+hairs of a type on, auto-fit for that type places the hair at their median top height and depth
+(width is information only: auto-fit never resizes). A hair clearly different from the rest is
+left out, and the output names its id. Noah's remembered tweak's offset still applies on top. `--reset` goes back to the
 built-in numbers.
 
 ## Noah's one-command check (selftest)

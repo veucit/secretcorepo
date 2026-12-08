@@ -157,7 +157,7 @@ function AccessoryBuilder.fromMeshPart(original: MeshPart, s: BuildSettings, rig
 		placedFromRig = true
 	else
 		att.CFrame = CFrame.new()
-		Fitter.fitInside(accessory, s, { center = true })
+		Fitter.fitInside(accessory, s, { center = true, noScale = true })
 	end
 	return accessory, { removed = removed, placedFromRig = placedFromRig }
 end
@@ -184,7 +184,7 @@ function AccessoryBuilder.adopt(original: Accessory, s: BuildSettings)
 		end
 	end
 	if created then
-		Fitter.fitInside(accessory, s, { center = true })
+		Fitter.fitInside(accessory, s, { center = true, noScale = true })
 	end
 	return accessory, { removed = removed, placedFromRig = false }
 end

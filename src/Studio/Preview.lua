@@ -211,6 +211,60 @@ function Preview.applyPlacement(accessory: Accessory, s: Fitter.Settings): (bool
 	return true, nil
 end
 
+--[[
+	Point Studio's 3D view at the dummy's head (and the hair on it), so the fit can be looked at
+	without selecting anything or pressing F. angle: front, three_quarter (default), side, back,
+	other_side. Only the camera moves.
+]]
+Preview.VIEWS = { front = 0, three_quarter = 35, side = 90, back = 180, other_side = -90 }
+
+function Preview.viewHead(angle: string?): (boolean, string)
+	local rig = Preview.getRig()
+	if not rig then
+		return false, "There's no dummy in the place yet."
+	end
+	local head = rig:FindFirstChild("Head")
+	if not head or not head:IsA("BasePart") then
+		return false, "The dummy has no Head."
+	end
+	local camera = Workspace.CurrentCamera
+	if not camera then
+		return false, "Studio has no 3D view camera."
+	end
+	local name = if angle and Preview.VIEWS[angle] then angle else "three_quarter"
+	local points = {}
+	local function addPart(part: BasePart)
+		for _, c in Bounds.corners(Util.toTable(part.Size)) do
+			table.insert(points, part.CFrame:PointToWorldSpace(Util.toVector3(c)))
+		end
+	end
+	addPart(head)
+	local item = Preview.getPreviewItem()
+	local handle = item and Util.findHandle(item)
+	if handle then
+		addPart(handle)
+	end
+	local mn, mx = points[1], points[1]
+	for _, p in points do
+		mn, mx = mn:Min(p), mx:Max(p)
+	end
+	local centre = (mn + mx) / 2
+	local radius = 0
+	for _, p in points do
+		radius = math.max(radius, (p - centre).Magnitude)
+	end
+	local up = head.CFrame.UpVector
+	local dir = CFrame.fromAxisAngle(up, math.rad(Preview.VIEWS[name])):VectorToWorldSpace(head.CFrame.LookVector)
+	dir = (dir + up * math.tan(math.rad(12))).Unit -- a little from above, like looking at a head
+	local fov = 40
+	local distance = radius / math.sin(math.rad(fov / 2)) * 1.08
+	local eye = centre + dir * distance
+	camera.FieldOfView = fov
+	camera.CFrame = CFrame.lookAt(eye, centre, up)
+	camera.Focus = CFrame.new(centre)
+	return true, "The 3D view shows the dummy's head from the " .. string.gsub(name, "_", " ") .. (if handle then ", wearing the hair." else " (no hair on it yet).")
+end
+
 -- If `meshPart` is currently sitting on the preview rig, return the body attachment to keep placement.
 function Preview.bodyAttachmentNear(meshPart: BasePart, attachmentName: string): Attachment?
 	local rig = Preview.getRig()

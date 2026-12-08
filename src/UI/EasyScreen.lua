@@ -568,6 +568,45 @@ function EasyScreen.build(app, page)
 		end
 	end
 
+	-- what the last auto-fit did, for studioctl: it never resizes (Noah's rule), so a size change
+	-- shows up here if anything ever does
+	local function fitSummary(last)
+		if type(last) ~= "table" or not last.sizeBefore then
+			return nil
+		end
+		local function r(v)
+			return { math.floor(v.x * 1000 + 0.5) / 1000, math.floor(v.y * 1000 + 0.5) / 1000, math.floor(v.z * 1000 + 0.5) / 1000 }
+		end
+		return {
+			hair_type = last.hairType,
+			resized = last.resized == true,
+			size_before = r(last.sizeBefore),
+			size_after = r(last.sizeAfter or last.sizeBefore),
+			inside_bounds = last.inside ~= false,
+			learned_from = last.learned,
+		}
+	end
+
+	-- studioctl fit-view: show the master hair on the dummy and point the 3D view at its head
+	function screen.fitView(angle: string?): (boolean, string)
+		if batch.stage == "making" or batch.stage == "fitting" then
+			return false, "The hands-free run is " .. batch.stage .. ": try again when it's done or paused."
+		end
+		local master = app:master()
+		if not master then
+			return false, "There's no hair made yet (make everything first)."
+		end
+		local rig, err = Preview.ensureRig(s.bodyScale)
+		if not rig then
+			return false, err or "Couldn't make the dummy."
+		end
+		if not Preview.getPreviewItem() then
+			Preview.show(master, app:fitSettings())
+		end
+		Thumbnail.forgetView()
+		return Preview.viewHead(angle)
+	end
+
 	function screen.batchInfo()
 		local tex = {}
 		for _, t in state.textures do
@@ -585,6 +624,7 @@ function EasyScreen.build(app, page)
 			pause_thumb = batch.pauseThumb,
 			picker = batch.picker,
 			thumb_view = if batch.stage == "awaiting_thumb" then Thumbnail.viewportState() else nil,
+			fit = fitSummary(app.lastAutoFit),
 		}
 	end
 
@@ -774,10 +814,12 @@ function EasyScreen.build(app, page)
 				batch.onDummy = true
 				local item = Preview.getPreviewItem()
 				Selection:Set({ item or rig })
+				Thumbnail.forgetView()
+				pcall(Preview.viewHead, "three_quarter") -- the 3D view shows the fit: no F needed
 			end
 			setStage(
 				"awaiting_fit",
-				`Made {#results} color(s). Check the fit on the dummy (press F in the 3D view to zoom). Adjust it with the buttons below or move/rotate/scale the hair on the dummy with Studio's tools, then click Continue.`
+				`Made {#results} color(s). Check the fit on the dummy (the 3D view shows its head). Adjust it with the buttons below or move/rotate the hair on the dummy with Studio's tools, then click Continue.`
 			)
 			return
 		end

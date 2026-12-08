@@ -73,13 +73,14 @@ export type Step = { scale: number, translation: { x: number, y: number, z: numb
 
 --[[
 	Step 1 of auto-fit: scale (about the item's center) and move so the item matches the preset
-	(then optionally the remembered tweak). Snap-inside-bounds is a separate Bounds.computeFit.
+	(then optionally the remembered tweak). keepSize: never scale (the width and the tweak's scale
+	are ignored); only move it to the preset's top height and depth. Snap-inside-bounds is a separate Bounds.computeFit.
 ]]
-function HairTypes.place(item: Box, preset: Preset, sf: number, tweak: Tweak?): Step
+function HairTypes.place(item: Box, preset: Preset, sf: number, tweak: Tweak?, keepSize: boolean?): Step
 	local size = Bounds.size(item)
 	local c = Bounds.center(item)
 	local s = 1
-	if preset.width > 0 and size.x > 1e-6 then
+	if not keepSize and preset.width > 0 and size.x > 1e-6 then
 		s = (preset.width * sf) / size.x
 	end
 	local scaled = Bounds.scaleAbout(item, c, s)
@@ -97,10 +98,12 @@ function HairTypes.place(item: Box, preset: Preset, sf: number, tweak: Tweak?): 
 
 	if tweak then
 		local bc = Bounds.center(box)
-		box = Bounds.scaleAbout(box, bc, tweak.scale)
+		if not keepSize then
+			box = Bounds.scaleAbout(box, bc, tweak.scale)
+			s *= tweak.scale
+		end
 		local off = { x = tweak.offset.x * sf, y = tweak.offset.y * sf, z = tweak.offset.z * sf }
 		box = Bounds.translate(box, off)
-		s *= tweak.scale
 		t = { x = t.x + off.x, y = t.y + off.y, z = t.z + off.z }
 	end
 	return { scale = s, translation = t, resultBox = box }

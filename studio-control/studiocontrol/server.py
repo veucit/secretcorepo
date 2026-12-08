@@ -14,6 +14,8 @@ for it, on purpose.
   POST /pick {"kind": "mesh"|"textures", "folder": "...", "files": [...], "all": false}   load files through Studio's picker
   POST /easy {"op": "batch_start"|"batch_status"|"continue", "args": {...}}   the plugin's hands-free run
   POST /thumb-info {"title": "..."}   what an item's thumbnail looks like inside
+  POST /fit-view {"angle": "three_quarter"|"front"|"side"|"back"|"other_side"}
+                  point Studio's 3D view at the dummy's head wearing the hair (only the camera moves)
   POST /learn {"action": "learn"|"show"|"reset", "hair_type": "Wolfcut", "ids": [123, ...]}
                   measure public Marketplace hairs (numbers only) so auto-fit starts from them
   POST /thumb     {"title": "...", "zoom": 0.8, "distance": 1.9, "orbit": 15, "pitch": -5, "reset": false, "view_only": false}
@@ -965,6 +967,23 @@ class Controller:
         self.on_event(f"hands-free run: {op} -> {res.get('message')}")
         return {"ok": bool(res.get("ok")), "message": res.get("message"), "easy": self.bridge.easy}
 
+    FIT_VIEWS = ("three_quarter", "front", "side", "back", "other_side")
+
+    def plugin_fit_view(self, angle=None):
+        """Point Studio's 3D view at the dummy's head with the hair on it (showing the dummy if it
+        isn't there), so the fit can be checked without selecting anything or pressing F."""
+        if not (self.bridge and self.bridge.connected()):
+            raise Refused("The plugin's AI helper mode isn't on.")
+        if not self.bridge.supports("fit_view"):
+            raise Refused("The Studio plugin is too old for fit-view. Noah: click \"Install / update Studio plugin\", "
+                          "then restart Studio.")
+        angle = angle or "three_quarter"
+        if angle not in self.FIT_VIEWS:
+            raise Refused("angle must be one of: " + ", ".join(self.FIT_VIEWS) + ".", 400)
+        res = self.bridge.command("fit_view", "", timeout=15, args={"angle": angle})
+        self.on_event(f"fit view {angle} -> {res.get('message')}")
+        return {"ok": bool(res.get("ok")), "message": res.get("message")}
+
     LEARN_MAX_IDS = 15
 
     def plugin_learn(self, action="learn", hair_type=None, ids=None):
@@ -1405,6 +1424,8 @@ def make_handler(controller, token, view_key=None):
                     self._send(200, controller.pick_files(b.get("kind"), b.get("folder"), b.get("files"), b.get("all", False)))
                 elif path == "/easy":
                     self._send(200, controller.easy_op(b.get("op"), b.get("args")))
+                elif path == "/fit-view":
+                    self._send(200, controller.plugin_fit_view(b.get("angle")))
                 elif path == "/learn":
                     self._send(200, controller.plugin_learn(b.get("action"), b.get("hair_type"), b.get("ids")))
                 elif path == "/thumb-info":

@@ -1895,6 +1895,60 @@ class LearnTests(unittest.TestCase):
         self.assertIn('"Wolfcut"', out.getvalue())
 
 
+class FitViewTests(unittest.TestCase):
+    """studioctl fit-view: point the 3D view at the dummy's head (no selecting, no F)."""
+
+    def setUp(self):
+        test = self
+        self.sent = []
+        self.ops = ["fit_view"]
+
+        class Bridge:
+            def connected(self):
+                return True
+
+            def supports(self, op):
+                return op in test.ops
+
+            def command(self, op, title, timeout=8.0, wait=None, item=None, args=None):
+                test.sent.append((op, args))
+                return {"ok": True, "message": "The 3D view shows the dummy's head"}
+        self.c = Controller(FakeDriver(), {"min_seconds_between_actions": 0}, sleep=lambda s: None)
+        self.c.bridge = Bridge()
+
+    def test_angles(self):
+        self.assertTrue(self.c.plugin_fit_view()["ok"])
+        self.c.plugin_fit_view("side")
+        self.assertEqual(self.sent, [("fit_view", {"angle": "three_quarter"}), ("fit_view", {"angle": "side"})])
+        with self.assertRaises(Refused):
+            self.c.plugin_fit_view("underneath")
+
+    def test_old_plugin(self):
+        self.ops = []
+        with self.assertRaises(Refused) as cm:
+            self.c.plugin_fit_view()
+        self.assertIn("Install / update Studio plugin", str(cm.exception))
+
+    def test_client_shot_uses_the_main_window(self):
+        calls = []
+        old = (studioctl.post, studioctl.get_json, studioctl.take_shot)
+        studioctl.post = lambda url, key, path, body, timeout=30: calls.append((path, body)) or {"ok": True, "message": "shown"}
+        studioctl.get_json = lambda url, key, path: {"windows": [
+            {"id": 5, "title": "Asset Configuration", "rect": [0, 0, 900, 900]},
+            {"id": 3, "title": "Place1 - Roblox Studio", "rect": [0, 0, 800, 600]}]}
+        shots = []
+        studioctl.take_shot = lambda conf, url, key, wid, mw, png: shots.append(wid) or "shot.png"
+        try:
+            out = io.StringIO()
+            with unittest.mock.patch("studioctl.time.sleep"), contextlib.redirect_stdout(out):
+                a = argparse.Namespace(window=None, max_width=None)
+                code = studioctl.main_window_shot({}, "u", "k", a)
+        finally:
+            studioctl.post, studioctl.get_json, studioctl.take_shot = old
+        self.assertEqual(code, 0)
+        self.assertEqual(shots, [3])
+
+
 class ThumbCameraTests(unittest.TestCase):
     """studioctl thumb / thumb-view: numbers are checked and clamped before the plugin sees them."""
 
@@ -2359,14 +2413,15 @@ class RunAllTests(unittest.TestCase):
         studioctl.post = post  # RunAllTests.tearDown puts the real one back
         return sent
 
-    def _batch(self, **kw):
+    def _batch(self, conf=None, **kw):
         a = argparse.Namespace(style="Bob", type="ShortMessy", mesh=None, textures=None, files=None, no_pause_fit=False,
                                pause_thumb=False, wait=3600, then="fill", limit=1, restart=False)
         for k, v in kw.items():
             setattr(a, k, v)
         out = io.StringIO()
-        with unittest.mock.patch("studioctl.time.sleep"), contextlib.redirect_stdout(out):
-            code = studioctl.batch_hair({}, "u", "k", a)
+        with unittest.mock.patch("studioctl.time.sleep"), unittest.mock.patch("studioctl.save_conf"), \
+                contextlib.redirect_stdout(out):
+            code = studioctl.batch_hair({} if conf is None else conf, "u", "k", a)
         events = [json.loads(x)["event"] for x in out.getvalue().splitlines() if x.startswith("{\"event")]
         return code, out.getvalue(), events
 
@@ -2489,6 +2544,71 @@ class RunAllTests(unittest.TestCase):
         self.assertEqual(events, ["started", "making", "awaiting_fit", "fitting", "done"])
         self.assertTrue([1 for p, _ in self.calls if p == "/fill-item"])  # then run-all
 
+    def _fake_textures(self, listed=False, lose_once=False):
+        """/easy as _fake_easy, plus /pick; batch_status lists textures when `listed`; batch_start
+        says "No textures" once when `lose_once` (the plugin reloaded and lost the files)."""
+        sent = self._fake_easy(["awaiting_fit", "fitting", "done"])
+        inner = studioctl.post
+        picks = []
+        state = {"lost": lose_once}
+
+        def post(url, key, path, body, timeout=30):
+            if path == "/pick":
+                picks.append(body)
+                return {"ok": True, "loaded": ["black.png", "pink.png"]}
+            if path == "/easy" and body["op"] == "batch_status" and not any(b["op"] == "batch_start" for b in sent):
+                sent.append(body)
+                return {"ok": True, "easy": {"stage": "idle", "textures": [{"color": "Black"}] if listed else []}}
+            if path == "/easy" and body["op"] == "batch_start" and state["lost"]:
+                state["lost"] = False
+                sent.append(body)
+                return {"ok": False, "message": "No textures yet (Studio only keeps picked files until the plugin reloads)."}
+            return inner(url, key, path, body, timeout)
+        studioctl.post = post
+        return sent, picks
+
+    def test_batch_hair_without_textures_reloads_the_last_folder(self):
+        sent, picks = self._fake_textures()
+        conf = {"last_textures": "C:\\Users\\Noah\\Downloads\\bob", "last_texture_files": None}
+        code, out, events = self._batch(conf=conf, then="stop")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(picks, [{"kind": "textures", "folder": "C:\\Users\\Noah\\Downloads\\bob", "files": [], "all": True}])
+        self.assertEqual(events[:2], ["textures_reloaded", "started"])
+
+    def test_batch_hair_keeps_textures_the_plugin_still_has(self):
+        sent, picks = self._fake_textures(listed=True)
+        code, out, events = self._batch(conf={"last_textures": "C:\\x"}, then="stop")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(picks, [])
+
+    def test_batch_hair_reloads_and_retries_when_the_plugin_lost_its_files(self):
+        sent, picks = self._fake_textures(listed=True, lose_once=True)
+        conf = {"last_textures": "C:\\x", "last_texture_files": "black.png,pink.png"}
+        code, out, events = self._batch(conf=conf, then="stop")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(picks[0]["files"], ["black.png", "pink.png"])
+        self.assertEqual(events[:3], ["started", "textures_reloaded", "started"])
+
+    def test_batch_hair_remembers_a_folder_that_worked(self):
+        self._fake_textures()
+        conf = {}
+        code, out, events = self._batch(conf=conf, textures="C:\\t", files="a.png", then="stop")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((conf["last_textures"], conf["last_texture_files"]), ("C:\\t", "a.png"))
+
+    def test_batch_hair_reports_a_resize(self):
+        self._fake_easy(["awaiting_fit", "done"])
+        inner = studioctl.post
+
+        def post(url, key, path, body, timeout=30):
+            r = inner(url, key, path, body, timeout)
+            if path == "/easy" and r.get("easy", {}).get("stage") in ("awaiting_fit", "done"):
+                r["easy"]["fit"] = {"resized": True, "size_before": [1.75, 0.656, 1.499], "size_after": [2.146, 0.805, 1.838]}
+            return r
+        studioctl.post = post
+        code, out, events = self._batch(then="stop")
+        self.assertIn("SIZE CHANGED", out)
+
     def test_batch_hair_follows_a_run_already_waiting_instead_of_restarting(self):
         sent = self._fake_easy(["awaiting_thumb", "awaiting_thumb", "awaiting_thumb", "done"], first="busy")
         code, out, events = self._batch(then="stop")
@@ -2560,6 +2680,45 @@ class EndToEndTests(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             code = studioctl.main(list(args))
         return code, out.getvalue()
+
+    def test_learn_and_fit_view_through_a_simulated_plugin(self):
+        """The plugin answers learn_hairs at once and reports the result in later syncs."""
+        b = bridge_mod.Bridge()
+        self.c.bridge = b
+        stop = threading.Event()
+        seen = []
+
+        def plugin():
+            job = None
+            while not stop.is_set():
+                out = b.sync({"items": [], "ops": ["learn_hairs", "fit_view"], "instance": "p1", "plugin_version": "dev",
+                              "learn": job})
+                for cmd in out["commands"]:
+                    seen.append((cmd["op"], cmd.get("args")))
+                    if cmd["op"] == "learn_hairs":
+                        job = {"seq": 1, "state": "running", "done": 0, "total": 2}
+                        b.result({"id": cmd["id"], "ok": True, "message": "Measuring 2 hair(s)", "learn_seq": 1})
+                    elif cmd["op"] == "fit_view":
+                        b.result({"id": cmd["id"], "ok": True, "message": "The 3D view shows the dummy's head from the side"})
+                if job and job["state"] == "running":
+                    job = {"seq": 1, "state": "done", "done": 2, "total": 2, "message": "Wolfcut: 3 hair(s). Left out: 7",
+                           "data": {"profile": {"n": 3, "dropped_ids": [7]}}}
+                time.sleep(0.05)
+        t = threading.Thread(target=plugin, daemon=True)
+        t.start()
+        try:
+            self.run_cli("setup", self.url, self.key)
+            code, out = self.run_cli("learn", "--type", "Wolfcut", "123456", "https://www.roblox.com/catalog/234567/x", "--json")
+            self.assertEqual(code, 0, out)
+            self.assertIn('"dropped_ids"', out)
+            code, out = self.run_cli("fit-view", "--angle", "side")
+            self.assertEqual(code, 0, out)
+            self.assertIn("from the side", out)
+        finally:
+            stop.set()
+            t.join(2)
+        self.assertEqual(seen[0], ("learn_hairs", {"action": "learn", "hair_type": "Wolfcut", "ids": [123456, 234567]}))
+        self.assertEqual(seen[1], ("fit_view", {"angle": "side"}))
 
     def test_wrong_key_rejected(self):
         with self.assertRaises(SystemExit) as e:

@@ -248,7 +248,7 @@ function SetupTab.build(app, page)
 			app:status(string.format("Remembered for %s: scale x%.3f, offset %.2f/%.2f/%.2f", last.hairType, tweak.scale, tweak.offset.x, tweak.offset.y, tweak.offset.z), "pass")
 		end
 	end)
-	C.label(fitSec, "Auto-fit sizes and centers the hair on the head for its type, then snaps it inside the bounds. Fine-tune below and click Remember - next time that type starts from your tweak.", { dim = true, small = true })
+	C.label(fitSec, "Auto-fit places the hair on the head for its type (it never resizes it), then nudges it inside the bounds. Fine-tune below and click Remember - next time that type starts from your tweak (its position).", { dim = true, small = true })
 
 	local step = 0.05
 	C.field(fitSec, "Step (studs)", function(h)

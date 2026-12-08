@@ -160,7 +160,7 @@ function BulkImport.run(plan: Pairing.Result, settings, limits, options): RunRep
 				table.insert(report.warnings, st.style .. ": " .. err)
 			end
 		else
-			Fitter.fitInside(master, fs, { center = true })
+			Fitter.fitInside(master, fs, { center = true, noScale = true })
 		end
 
 		local entries = {}

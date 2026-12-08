@@ -244,6 +244,12 @@ function Thumbnail.previewInViewport(accessory: Accessory, preset): boolean
 	return true
 end
 
+-- Stop putting the thumbnail camera back (something else, e.g. the fit view, uses the 3D view now).
+function Thumbnail.forgetView()
+	viewToken += 1
+	viewing = nil
+end
+
 -- What the 3D view shows compared with the thumbnail camera (for the AI to check).
 function Thumbnail.viewportState(): { [string]: any }?
 	local camera = Workspace.CurrentCamera

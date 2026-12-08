@@ -10,9 +10,9 @@
 	  height, depth   for reference
 	Only these numbers (plus the asset id and name) are kept; the hair itself never is.
 
-	A type's profile is the median of its samples (after dropping outliers), and it replaces the
-	built-in width/topAbove/back once at least MIN_SAMPLES hairs were measured. A remembered
-	tweak still applies on top.
+	A type's profile is the median of its samples (after leaving out clear outliers), and it
+	replaces the built-in topAbove/back once at least MIN_SAMPLES hairs were measured (auto-fit
+	never resizes, so width is information only). A remembered tweak's offset still applies on top.
 ]]
 
 local Learned = {}
@@ -31,11 +31,12 @@ export type Sample = {
 	camera: { fill: number?, yaw: number?, pitch: number? }?,
 }
 export type Stat = { median: number, spread: number }
-export type Profile = { n: number, width: Stat, topAbove: Stat, back: Stat, height: Stat, used: { number } }
+export type Profile = { n: number, width: Stat, topAbove: Stat, back: Stat, height: Stat, used: { number }, dropped: { number } }
 
 Learned.MIN_SAMPLES = 3
 Learned.MAX_SAMPLES = 40 -- per type; the oldest are dropped
 Learned.FIELDS = { "width", "topAbove", "back", "height" }
+Learned.OUTLIER_FLOOR = 0.25 -- studs
 
 -- What a plausible hair looks like (Classic units). Anything else is not used.
 Learned.LIMITS = {
@@ -100,8 +101,8 @@ local function mad(xs: { number }, m: number): number
 end
 
 --[[
-	Profile from samples: drop a sample when any field is more than 3 spreads (MAD, with a small
-	floor so identical numbers don't reject everything else) from the median, then take medians.
+	Profile from samples: leave a sample out (listed in `dropped`) when any field is more than 3
+	robust spreads (MAD), and at least OUTLIER_FLOOR, from the median; then take medians.
 ]]
 function Learned.aggregate(samples: { Sample }): Profile?
 	if #samples == 0 then
@@ -121,8 +122,9 @@ function Learned.aggregate(samples: { Sample }): Profile?
 					table.insert(xs, (o :: any)[f])
 				end
 				local m = median(xs)
-				local sp = math.max(mad(xs, m), 0.03)
-				if math.abs((s :: any)[f] - m) > 3 * sp * 1.4826 then
+				-- 3 robust spreads, but never less than a quarter stud: real hairs of one type
+				-- naturally differ by that much, only a clearly odd one is left out
+				if math.abs((s :: any)[f] - m) > math.max(3 * 1.4826 * mad(xs, m), Learned.OUTLIER_FLOOR) then
 					ok = false
 				end
 			end
@@ -134,9 +136,16 @@ function Learned.aggregate(samples: { Sample }): Profile?
 			keep = filtered
 		end
 	end
-	local out: any = { n = #keep, used = {} }
+	local out: any = { n = #keep, used = {}, dropped = {} }
+	local kept = {}
 	for _, s in keep do
 		table.insert(out.used, s.id)
+		kept[s] = true
+	end
+	for _, s in samples do
+		if not kept[s] then
+			table.insert(out.dropped, s.id)
+		end
 	end
 	for _, f in Learned.FIELDS do
 		local xs = {}

@@ -220,6 +220,12 @@ function EasyMode.run(state: State, settings, deps: Deps): Report
 	if fitInfo and fitInfo.learned then
 		table.insert(notes, string.format("Fit starts from %d marketplace %s hairs you had measured.", fitInfo.learned, tostring(s.hairType)))
 	end
+	if fitInfo and fitInfo.resized then
+		table.insert(notes, "The hair's size changed during the fit - tell Claude, it shouldn't.")
+	end
+	if fitInfo and fitInfo.inside == false then
+		table.insert(notes, "The hair is bigger than Roblox's bounds for this type. It was NOT resized: tweak it (or Fit inside bounds) yourself.")
+	end
 
 	-- Clean every not-yet-uploaded color against Roblox's upload schema before checking.
 	for _, e in EasyMode.items(s.style) do

@@ -257,6 +257,7 @@ function MarketLearn.export(prof)
 		back = prof.back,
 		height = prof.height,
 		used_ids = prof.used,
+		dropped_ids = prof.dropped,
 	}
 end
 
@@ -273,10 +274,17 @@ function MarketLearn.describe(hairType: string, prof): string
 		prof.topAbove.median,
 		prof.back.median
 	)
-	if prof.n < Learned.MIN_SAMPLES then
-		return s .. string.format(". Auto-fit uses these from %d hairs on.", Learned.MIN_SAMPLES)
+	if prof.dropped and #prof.dropped > 0 then
+		local ids = {}
+		for _, id in prof.dropped do
+			table.insert(ids, tostring(id))
+		end
+		s ..= ". Left out as too different from the rest: " .. table.concat(ids, ", ")
 	end
-	return s .. ". Auto-fit uses these."
+	if prof.n < Learned.MIN_SAMPLES then
+		return s .. string.format(". Auto-fit uses the top height and depth from %d hairs on (it never resizes).", Learned.MIN_SAMPLES)
+	end
+	return s .. ". Auto-fit uses the top height and depth (width is for information: it never resizes)."
 end
 
 return MarketLearn

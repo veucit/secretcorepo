@@ -1722,6 +1722,46 @@ local _, _, p1 = bot:run({ op = "pick_mesh" })
 local _, _, p2 = bot:run({ op = "pick_textures" })
 check(p1 and p2 and p2.pickerSeq == p1.pickerSeq + 1 and bot:snapshot().easy.picker.seq == p2.pickerSeq, "each file picker has its own number")
 
+-- thumbnail camera: framed for Roblox's 70 degree camera, moved by hand, and shown in the 3D view
+local tAcc = bobItems[1].accessory
+bot:run({ op = "thumb_adjust", item = bot:idFor(tAcc), args = { reset = true } })
+local okInfo, infoText = bot:run({ op = "inspect_thumb", item = bot:idFor(tAcc) })
+check(
+	okInfo
+		and tonumber(string.match(infoText, "FOV 70: fills (%d+)%%") or "0") >= 75
+		and tonumber(string.match(infoText, "FOV 70: fills (%d+)%%") or "0") <= 90
+		and string.find(infoText, "our framing uses FOV 70", 1, true) ~= nil,
+	"thumb-info: the automatic thumbnail fills 75-90% at Roblox's FOV 70: " .. tostring(infoText)
+)
+local function camDist(acc)
+	local cfg = Methods.FindFirstChild(acc, "ThumbnailConfiguration")
+	local v = Methods.FindFirstChild(cfg, "ThumbnailCameraValue")
+	return v.Value.Position.Magnitude
+end
+local d0 = camDist(tAcc)
+local okZ, zMsg = bot:run({ op = "thumb_adjust", item = bot:idFor(tAcc), args = { zoom = 0.8 } })
+check(okZ and camDist(tAcc) < d0, "thumb zoom 0.8 moves the camera closer: " .. tostring(zMsg))
+local okO = bot:run({ op = "thumb_adjust", item = bot:idFor(tAcc), args = { orbit = 15, pitch = -5 } })
+check(okO, "thumb orbit/pitch")
+local okR = bot:run({ op = "thumb_adjust", item = bot:idFor(tAcc), args = { reset = true } })
+check(okR and math.abs(camDist(tAcc) - d0) < 1e-3, "thumb reset goes back to the automatic framing")
+check(bot:run({ op = "thumb_adjust", item = bot:idFor(tAcc), args = {} }) == false, "thumb with nothing to change says no")
+check(bot:run({ op = "thumb_view", item = bot:idFor(tAcc) }) == true, "thumb_view points the 3D view through it")
+
+-- a run waiting for Noah isn't restarted by another batch_start (only with restart)
+local okW = bot:run({ op = "batch_start", args = { pause_fit = true } })
+check(okW and bot:snapshot().easy.stage == "awaiting_fit", "a fourth run waits for the fit")
+local okAgain, againMsg = bot:run({ op = "batch_start", args = {} })
+check(okAgain == false and string.find(againMsg, "waiting for Noah", 1, true) ~= nil, "batch_start while waiting says so instead of starting over")
+local okRestart = bot:run({ op = "batch_start", args = { restart = true, pause_fit = false } })
+check(okRestart and bot:snapshot().easy.stage == "done", "batch_start with restart starts over")
+
+-- no mesh picked: the style's existing master hair is used
+appInstance.easy.state.mesh = nil
+local okNoMesh, noMeshMsg = bot:run({ op = "batch_start", args = { style = "Bob", pause_fit = false } })
+check(okNoMesh and string.find(noMeshMsg, "existing Bob master", 1, true) ~= nil, "no mesh: uses the existing master hair: " .. tostring(noMeshMsg))
+check(bot:snapshot().easy.stage == "done", "...and the run finishes: " .. bot:snapshot().easy.message)
+
 bot.http = fakeHttp
 local oldGen = bot.gen
 bot.gen += 1

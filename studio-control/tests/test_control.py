@@ -1620,6 +1620,47 @@ class FillItemTests(unittest.TestCase):
             self.c.items()
 
 
+class ThumbCameraTests(unittest.TestCase):
+    """studioctl thumb / thumb-view: numbers are checked and clamped before the plugin sees them."""
+
+    def setUp(self):
+        test = self
+        self.sent = []
+
+        class Bridge:
+            easy = {"stage": "awaiting_thumb"}
+
+            def connected(self):
+                return True
+
+            def find(self, title):
+                return {"title": "Bob Hair (Black)", "id": "b1"} if title in ("Bob Hair (Black)", "b1") else None
+
+            def command(self, op, title, timeout=8.0, wait=None, item=None, args=None):
+                test.sent.append((op, item, args))
+                return {"ok": True, "message": "moved"}
+        self.c = Controller(FakeDriver(), {"min_seconds_between_actions": 0}, sleep=lambda s: None)
+        self.c.bridge = Bridge()
+
+    def test_zoom_orbit_pitch_are_clamped(self):
+        r = self.c.plugin_thumb("Bob Hair (Black)", {"zoom": 0.01, "orbit": 400, "pitch": -5})
+        self.assertTrue(r["ok"])
+        self.assertEqual(self.sent, [("thumb_adjust", "b1", {"zoom": 0.2, "orbit": 180.0, "pitch": -5.0})])
+
+    def test_reset_and_view(self):
+        self.c.plugin_thumb("b1", {"reset": True, "zoom": 2})
+        self.c.plugin_thumb("b1", {}, view_only=True)
+        self.assertEqual(self.sent, [("thumb_adjust", "b1", {"reset": True}), ("thumb_view", "b1", None)])
+
+    def test_bad_values_and_unknown_items_are_refused(self):
+        for change in ({"zoom": "near"}, {"orbit": True}, {"pitch": float("nan")}, {}):
+            with self.assertRaises(Refused):
+                self.c.plugin_thumb("b1", change)
+        with self.assertRaises(Refused):
+            self.c.plugin_thumb("nobody", {"zoom": 0.9})
+        self.assertEqual(self.sent, [])
+
+
 class BridgeTests(unittest.TestCase):
     def test_old_copy_of_the_plugin_is_left_out(self):
         # Studio loaded an old copy of the plugin next to the new one: the old one answered
@@ -2010,29 +2051,60 @@ class RunAllTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual({b["window"] for p, b in self.calls if p == "/await-upload"}, {7})
 
-    def test_batch_hair_waits_at_the_fit_then_hands_over(self):
-        stages = iter(["making", "awaiting_fit", "awaiting_fit", "fitting", "done"])
+    def _fake_easy(self, stages, first="idle"):
         sent = []
+        state = {"started": False}
+        stages = iter(stages)
         old_post = studioctl.post
 
         def post(url, key, path, body, timeout=30):
             if path == "/easy":
                 sent.append(body)
                 if body["op"] == "batch_start":
+                    state["started"] = True
                     return {"ok": True, "message": "started", "easy": {"stage": "making"}}
+                if not state["started"] and first == "idle":
+                    return {"ok": True, "message": "", "easy": {"stage": "idle", "message": ""}}
+                state["started"] = True
                 return {"ok": True, "message": "", "easy": {"stage": next(stages), "message": "m", "made": 2}}
             return old_post(url, key, path, body, timeout)
         studioctl.post = post
+        self.addCleanup(setattr, studioctl, "post", old_post)
+        return sent
+
+    def _batch(self, **kw):
         a = argparse.Namespace(style="Bob", type="ShortMessy", mesh=None, textures=None, files=None, no_pause_fit=False,
-                               pause_thumb=False, wait=3600, then="fill", limit=1)
+                               pause_thumb=False, wait=3600, then="fill", limit=1, restart=False)
+        for k, v in kw.items():
+            setattr(a, k, v)
         out = io.StringIO()
         with unittest.mock.patch("studioctl.time.sleep"), contextlib.redirect_stdout(out):
             code = studioctl.batch_hair({}, "u", "k", a)
-        self.assertEqual(code, 0, out.getvalue())
-        self.assertEqual(sent[0]["args"], {"style": "Bob", "hair_type": "ShortMessy", "pause_fit": True, "pause_thumb": False})
         events = [json.loads(x)["event"] for x in out.getvalue().splitlines() if x.startswith("{\"event")]
+        return code, out.getvalue(), events
+
+    def test_batch_hair_waits_at_the_fit_then_hands_over(self):
+        sent = self._fake_easy(["making", "awaiting_fit", "awaiting_fit", "fitting", "done"])
+        code, out, events = self._batch()
+        self.assertEqual(code, 0, out)
+        start = [b for b in sent if b["op"] == "batch_start"][0]
+        self.assertEqual(start["args"], {"style": "Bob", "hair_type": "ShortMessy", "pause_fit": True, "pause_thumb": False,
+                                         "restart": False})
         self.assertEqual(events, ["started", "making", "awaiting_fit", "fitting", "done"])
         self.assertTrue([1 for p, _ in self.calls if p == "/fill-item"])  # then run-all
+
+    def test_batch_hair_follows_a_run_already_waiting_instead_of_restarting(self):
+        sent = self._fake_easy(["awaiting_thumb", "awaiting_thumb", "awaiting_thumb", "done"], first="busy")
+        code, out, events = self._batch(then="stop")
+        self.assertEqual(code, 0, out)
+        self.assertFalse([b for b in sent if b["op"] == "batch_start"])  # never started over
+        self.assertEqual(events, ["attached", "awaiting_thumb", "done"])
+
+    def test_batch_hair_restart_starts_over(self):
+        sent = self._fake_easy(["making", "done"], first="busy")
+        code, out, events = self._batch(then="stop", restart=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([b["args"]["restart"] for b in sent if b["op"] == "batch_start"], [True])
 
     def test_window_closed_without_success_stops(self):
         self.fill = lambda body: {"ok": True, "stage": "filled", "message": "ready", "window": 7, "dialog": 7, "steps": []}

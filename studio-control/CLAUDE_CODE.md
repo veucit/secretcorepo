@@ -73,14 +73,26 @@ When Noah gives you one hair mesh and several color textures (in his Downloads f
   Noah: "The fit is on the dummy - adjust it if you like, then click Continue in the plugin (or
   tell me)". If he tells you instead, run `./studioctl.exe continue`.
 - Hair types: ShortMessy, Wolfcut, LongWavy, Pigtails, Bun.
-- `--pause-thumb` also waits at the thumbnail: Noah can make one with Roblox's UGC Custom
-  Thumbnail Tool and Continue; every color then gets that exact thumbnail.
+- No `--mesh`: it uses that style's existing master hair, else the hair Noah selected in Studio's
+  Explorer.
+- Running batch-hair again while a run is going or waiting for Noah **follows that run** (it
+  doesn't start over). `--restart` starts over. `batch-status` shows where it is;
+  `batch-status --follow` prints each stage until it's done.
+- The plugin frames every thumbnail by itself (front 3/4, about 80% of the picture, for Roblox's
+  70 degree thumbnail camera), well enough to upload as is. Nobody needs Roblox's UGC Custom
+  Thumbnail Tool.
+- `--pause-thumb` also waits at the thumbnail: the 3D view shows exactly what the thumbnail will
+  be (the square in the middle, full height) and the plugin shows the square picture. To tweak
+  it: `thumb "Title" --zoom 0.9` (distance x, 0.9 = closer), `--orbit 10` (degrees,
+  counter-clockwise from above), `--pitch -5` (lower), `--reset`. Then `continue`: every color
+  gets that camera. Check with `thumb-view "Title"` and a `shot`.
 - `--then fill` goes on with run-all (fill each form, Noah pays); `--then submit` only in Full
   Access with a budget, and only when Noah says so for this run.
 - One JSON line per step, with times. It runs a long time: give it a 600000 ms timeout and run it
   again (or `continue`) if it stops at a pause.
 - `pick --textures FOLDER [--files a.png,b.png]` and `pick --mesh PATH` load files on their own.
-- `thumb-info "Title"` shows what an item's thumbnail is made of.
+- `thumb-info "Title"` shows what an item's thumbnail is made of, and how much of the picture
+  the hair fills at FOV 70 (Roblox's) and a few others.
 
 ## When something unexpected happens
 

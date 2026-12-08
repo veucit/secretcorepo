@@ -187,6 +187,24 @@ return function(t)
 				expect(math.abs(look.y / len) < 0.999).to.equal(true)
 			end
 		end)
+		it("frames for Roblox's 70 degree thumbnail camera, and moves old 32 degree presets to it", function()
+			expect(ThumbnailMath.BuiltIn[1].fov).to.equal(70)
+			expect(ThumbnailMath.normalize({ name = "Front 3/4", yaw = 28, pitch = 10, zoom = 1, fov = 32 }).fov).to.equal(70)
+			expect(ThumbnailMath.normalize({ yaw = 28, pitch = 10, zoom = 1, fov = 50, fovChecked = true }).fov).to.equal(50)
+			-- the test hair (Handle 1.75 x 0.656 x 1.5): v1.15 put the camera 5.35 studs away; at 70
+			-- degrees, 80% fill is under 2.6 studs
+			local c, sz = { x = 0, y = 0, z = 0 }, { x = 1.75, y = 0.656, z = 1.499 }
+			local p = ThumbnailMath.normalize(ThumbnailMath.BuiltIn[1])
+			local eye, aim = ThumbnailMath.frame(c, sz, p)
+			local dist = math.sqrt((eye.x - aim.x) ^ 2 + (eye.y - aim.y) ^ 2 + (eye.z - aim.z) ^ 2)
+			expect(dist < 2.6 and dist > 1).to.equal(true)
+			local m = 0
+			for _, q in ThumbnailMath.project(c, sz, eye, aim, 70) do
+				m = math.max(m, math.abs(q.u), math.abs(q.v))
+			end
+			expect(m).to.be.near(0.8, 2e-3)
+			expect(eye.z < 0 and eye.x > 0 and eye.y > 0).to.equal(true) -- in front (-Z), 3/4, a little above
+		end)
 		it("lift moves the hair up or down in the picture", function()
 			local c, sz = { x = 0, y = 0, z = 0 }, { x = 2, y = 4, z = 2 }
 			local p = { yaw = 0, pitch = 0, zoom = 1, fov = 32, fill = 0.8, lift = -0.06 }

@@ -14,6 +14,8 @@ for it, on purpose.
   POST /pick {"kind": "mesh"|"textures", "folder": "...", "files": [...], "all": false}   load files through Studio's picker
   POST /easy {"op": "batch_start"|"batch_status"|"continue", "args": {...}}   the plugin's hands-free run
   POST /thumb-info {"title": "..."}   what an item's thumbnail looks like inside
+  POST /thumb     {"title": "...", "zoom": 0.8, "orbit": 15, "pitch": -5, "reset": false, "view_only": false}
+                  move an item's thumbnail camera (or only show it in the 3D view)
   POST /discard {"window": DIALOG}   close an upload form without uploading (Escape, then Discard)
   POST /await-upload {"window": DIALOG, "timeout": 60}   after fill-item: wait for Roblox's answer
   POST /click-text {"window": ID, "text": "Save to Roblox", "nth": null}   OCR the window, click that text
@@ -952,7 +954,7 @@ class Controller:
         for k in ("style", "hair_type"):
             if isinstance((args or {}).get(k), str):
                 clean[k] = args[k][:80]
-        for k in ("pause_fit", "pause_thumb"):
+        for k in ("pause_fit", "pause_thumb", "restart"):
             if isinstance((args or {}).get(k), bool):
                 clean[k] = args[k]
         res = self.bridge.command(op, "", timeout=15, args=clean or None)
@@ -967,6 +969,32 @@ class Controller:
             raise Refused(f"No item called {title}.", 404)
         res = self.bridge.command("inspect_thumb", hit["title"], item=hit.get("id"))
         return {"ok": bool(res.get("ok")), "message": res.get("message")}
+
+    def plugin_thumb(self, title, change=None, view_only=False):
+        """Move an item's thumbnail camera (zoom = distance multiplier, orbit/pitch in degrees, or
+        reset), or just point Studio's 3D view through it. The plugin writes ThumbnailCameraValue."""
+        if not (self.bridge and self.bridge.connected()):
+            raise Refused("The plugin's AI helper mode isn't on.")
+        hit = self.bridge.find(title)
+        if not hit:
+            raise Refused(f"No item called {title}.", 404)
+        args = {}
+        limits = {"zoom": (0.2, 5.0), "orbit": (-180.0, 180.0), "pitch": (-90.0, 90.0)}
+        for k, (lo, hi) in limits.items():
+            v = (change or {}).get(k)
+            if v is None:
+                continue
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+                raise Refused(f"{k} must be a number.", 400)
+            args[k] = max(lo, min(hi, float(v)))
+        if (change or {}).get("reset") is True:
+            args = {"reset": True}
+        if not view_only and not args:
+            raise Refused("Give zoom, orbit, pitch or reset.", 400)
+        op = "thumb_view" if view_only else "thumb_adjust"
+        res = self.bridge.command(op, hit["title"], item=hit.get("id"), args=args or None)
+        self.on_event(f"thumbnail camera: {hit['title']} {args or 'view'} -> {res.get('message')}")
+        return {"ok": bool(res.get("ok")), "message": res.get("message"), "easy": self.bridge.easy}
 
     def discard_upload(self, wid=None):
         """Close an upload form without uploading: Escape, then Roblox's own "Discard" button (read
@@ -1322,6 +1350,8 @@ def make_handler(controller, token, view_key=None):
                     self._send(200, controller.easy_op(b.get("op"), b.get("args")))
                 elif path == "/thumb-info":
                     self._send(200, controller.plugin_inspect_thumb(b.get("title")))
+                elif path == "/thumb":
+                    self._send(200, controller.plugin_thumb(b.get("title"), b, bool(b.get("view_only"))))
                 elif path == "/discard":
                     self._send(200, controller.discard_upload(b.get("window")))
                 elif path == "/await-upload":

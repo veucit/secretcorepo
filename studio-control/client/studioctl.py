@@ -17,11 +17,24 @@ PC and answers in one line. Use `text` before `shot`; screenshots cost the most.
                                              load files into the plugin through Studio's own file
                                              picker (only from Noah's allowed folders)
   studioctl batch-hair --style NAME --type TYPE [--mesh PATH] [--textures FOLDER [--files ...]]
-                 [--no-pause-fit] [--pause-thumb] [--then stop|fill|stop-at-confirm|submit] [--limit N]
+                 [--no-pause-fit] [--pause-thumb] [--then stop|fill|stop-at-confirm|submit] [--limit N] [--restart]
                                              one hair in every color: make them all, wait for Noah to
-                                             check the fit (he clicks Continue, or you run `continue`)
+                                             check the fit (he clicks Continue, or you run `continue`).
+                                             No --mesh: uses the style's existing master hair, else the
+                                             hair selected in Studio. A run already going is followed,
+                                             not restarted (unless --restart).
+  studioctl batch-status [--follow]          where the hands-free run is (--follow: until it's done)
   studioctl continue                         after Noah says the fit/thumbnail is right
-  studioctl thumb-info "Title"               what an item's thumbnail looks like inside
+  studioctl thumb-info "Title"               what an item's thumbnail looks like inside (and how much
+                                             of the picture the hair fills at FOV 20/32/50/70)
+  studioctl thumb "Title" [--zoom 0.8] [--orbit 15] [--pitch -5] [--reset]
+                                             move its thumbnail camera: zoom = distance x (0.8 =
+                                             closer), orbit/pitch in degrees (pitch + = higher).
+                                             At a --pause-thumb pause, `continue` copies it to
+                                             every color.
+  studioctl thumb-view "Title"               point Studio's 3D view through its thumbnail camera
+                                             (then `shot` to see it; the thumbnail is the square
+                                             in the middle, full height)
   studioctl discard --window ID                close an upload form without uploading (Escape, Discard)
   studioctl run-all [--submit [--stop-at-confirm]] [--limit N]
                                              fill-item every Ready item in turn; one JSON line each
@@ -238,10 +251,60 @@ def _line(event, t0, **kw):
     sys.stdout.flush()
 
 
+BATCH_ACTIVE = ("making", "fitting", "awaiting_fit", "awaiting_thumb")
+
+
+def _batch_status(url, key):
+    return post(url, key, "/easy", {"op": "batch_status"}).get("easy") or {}
+
+
+def follow_batch(url, key, t0, wait):
+    """Print one JSON line each time the plugin's hands-free run changes stage, until it's done.
+    Returns 0 when done, 2 when it stopped or Noah didn't answer in time."""
+    last, since, beat = None, time.time(), time.time()
+    while True:
+        e = _batch_status(url, key)
+        stage = e.get("stage")
+        if stage != last:
+            extra = {"thumb_view": e.get("thumb_view")} if stage == "awaiting_thumb" else {}
+            _line(stage or "unknown", t0, message=e.get("message"), made=e.get("made"), **extra)
+            last, since, beat = stage, time.time(), time.time()
+        if stage == "done":
+            return 0
+        if stage in ("error", "idle", None):
+            print("STOPPED: " + str(e.get("message") or "no run going"))
+            return 2
+        if stage and stage.startswith("awaiting"):
+            if time.time() - since > wait:
+                print(f"STOPPED: still waiting for Noah after {int(wait)} s ({stage}). Run `studioctl continue` "
+                      "when he says it's right, then `studioctl batch-status --follow`.")
+                return 2
+            if time.time() - beat > 60:
+                _line("still_waiting", t0, stage=stage, waited_s=int(time.time() - since))
+                beat = time.time()
+        time.sleep(2)
+
+
+def _then(conf, url, key, a):
+    if a.then == "stop":
+        return 0
+    a2 = argparse.Namespace(submit=a.then in ("submit", "stop-at-confirm"), stop_at_confirm=a.then == "stop-at-confirm",
+                            limit=a.limit, wait_each=900)
+    return run_all(conf, url, key, a2)
+
+
 def batch_hair(conf, url, key, a):
     """One hair, every color: load the files, make everything, wait at the fit (and thumbnail)
-    pause for Noah, then hand over to run-all. One JSON line per step."""
+    pause for Noah, then hand over to run-all. One JSON line per step. If a run is already going
+    (or waiting for Noah), follow it instead of starting over, unless --restart."""
     t0 = time.time()
+    if not a.restart:
+        e = _batch_status(url, key)
+        if e.get("stage") in BATCH_ACTIVE:
+            _line("attached", t0, stage=e.get("stage"), style=e.get("style"),
+                  note="A run is already going: following it, not starting over (--restart starts over).")
+            rc = follow_batch(url, key, t0, a.wait)
+            return rc if rc else _then(conf, url, key, a)
     if a.mesh:
         r = pick(url, key, a.mesh, None, None)
         _line("mesh_loaded", t0, ok=r.get("ok"), files=r.get("loaded"), error=r.get("error"))
@@ -254,37 +317,14 @@ def batch_hair(conf, url, key, a):
         if not r.get("ok"):
             return 2
     r = post(url, key, "/easy", {"op": "batch_start", "args": {"style": a.style, "hair_type": a.type,
-                                                               "pause_fit": not a.no_pause_fit, "pause_thumb": a.pause_thumb}})
+                                                               "pause_fit": not a.no_pause_fit, "pause_thumb": a.pause_thumb,
+                                                               "restart": bool(a.restart)}})
     _line("started", t0, ok=r["ok"], message=r["message"])
     if not r["ok"]:
         return 2
-    last, since, beat = None, time.time(), time.time()
-    while True:
-        time.sleep(2)
-        r = post(url, key, "/easy", {"op": "batch_status"})
-        e = r.get("easy") or {}
-        stage = e.get("stage")
-        if stage != last:
-            _line(stage or "unknown", t0, message=e.get("message"), made=e.get("made"))
-            last, since, beat = stage, time.time(), time.time()
-        if stage == "done":
-            break
-        if stage in ("error", "idle", None):
-            print("STOPPED: " + str(e.get("message")))
-            return 2
-        if stage and stage.startswith("awaiting"):
-            if time.time() - since > a.wait:
-                print(f"STOPPED: still waiting for Noah after {int(a.wait)} s ({stage}). Run `studioctl continue` "
-                      "when he says it's right, or batch-hair again.")
-                return 2
-            if time.time() - beat > 60:
-                _line("still_waiting", t0, stage=stage, waited_s=int(time.time() - since))
-                beat = time.time()
-    if a.then == "stop":
-        return 0
-    a2 = argparse.Namespace(submit=a.then in ("submit", "stop-at-confirm"), stop_at_confirm=a.then == "stop-at-confirm",
-                            limit=a.limit, wait_each=900)
-    return run_all(conf, url, key, a2)
+    time.sleep(1)
+    rc = follow_batch(url, key, t0, a.wait)
+    return rc if rc else _then(conf, url, key, a)
 
 
 def run_all(conf, url, key, a):
@@ -398,8 +438,20 @@ def main(argv=None):
     p.add_argument("--then", choices=["stop", "fill", "stop-at-confirm", "submit"], default="stop",
                    help="after the colors are made: stop (default), fill each upload form, or submit (Full Access only)")
     p.add_argument("--limit", type=int)
+    p.add_argument("--restart", action="store_true", help="start over even if a run is already going or waiting")
+    p = sub.add_parser("batch-status")
+    p.add_argument("--follow", action="store_true", help="keep printing each stage until the run is done")
+    p.add_argument("--wait", type=float, default=3600, help="with --follow: seconds to wait at a pause (default 3600)")
     sub.add_parser("continue")
     p = sub.add_parser("thumb-info")
+    p.add_argument("title", help="item title or id")
+    p = sub.add_parser("thumb")
+    p.add_argument("title", help="item title or id")
+    p.add_argument("--zoom", type=float, help="distance multiplier (0.8 = 20%% closer)")
+    p.add_argument("--orbit", type=float, help="degrees around the hair (+ = counter-clockwise from above)")
+    p.add_argument("--pitch", type=float, help="degrees up (+) or down (-)")
+    p.add_argument("--reset", action="store_true", help="back to the automatic framing")
+    p = sub.add_parser("thumb-view")
     p.add_argument("title", help="item title or id")
     p = sub.add_parser("discard")
     p.add_argument("--window", type=int, help="the upload window (fill-item's \"dialog\")")
@@ -616,8 +668,22 @@ def main(argv=None):
                 return 2
         elif a.cmd == "batch-hair":
             return batch_hair(conf, url, key, a)
+        elif a.cmd == "batch-status":
+            if a.follow:
+                return follow_batch(url, key, time.time(), a.wait)
+            print(json.dumps(_batch_status(url, key), ensure_ascii=False))
         elif a.cmd == "continue":
             r = post(url, key, "/easy", {"op": "continue"})
+            print(("OK: " if r["ok"] else "NOT NOW: ") + str(r["message"]))
+            if not r["ok"]:
+                return 2
+        elif a.cmd in ("thumb", "thumb-view"):
+            body = {"title": a.title, "view_only": a.cmd == "thumb-view"}
+            if a.cmd == "thumb":
+                body.update({k: v for k, v in (("zoom", a.zoom), ("orbit", a.orbit), ("pitch", a.pitch)) if v is not None})
+                if a.reset:
+                    body["reset"] = True
+            r = post(url, key, "/thumb", body)
             print(("OK: " if r["ok"] else "NOT NOW: ") + str(r["message"]))
             if not r["ok"]:
                 return 2

@@ -14,14 +14,19 @@ export type Vec3 = { x: number, y: number, z: number }
 -- fill: how much of the picture the hair fills (0.8 = 80%, framed on its own box, the way
 -- Marketplace hair thumbnails look); lift: move the aim point up (+) or down (-) by this share of
 -- the item's height (long hair looks better aimed a little low). Both optional.
-export type Preset = { name: string?, yaw: number, pitch: number, zoom: number, fov: number, fill: number?, lift: number? }
+export type Preset = { name: string?, yaw: number, pitch: number, zoom: number, fov: number, fill: number?, lift: number?, fovChecked: boolean? }
+
+-- Roblox renders a hair's thumbnail (and its UGC Custom Thumbnail Tool shows it) with a 70 degree
+-- vertical field of view, Studio's default camera. Framing for any other FOV puts the hair at the
+-- wrong size (v1.15 assumed 32: the hair came out about a third of the picture).
+ThumbnailMath.ROBLOX_FOV = 70
 
 ThumbnailMath.BuiltIn = {
-	{ name = "Front 3/4", yaw = 28, pitch = 10, zoom = 1.0, fov = 32, fill = 0.8 },
-	{ name = "Front", yaw = 0, pitch = 5, zoom = 1.0, fov = 32, fill = 0.8 },
-	{ name = "Side", yaw = 90, pitch = 5, zoom = 1.0, fov = 32, fill = 0.8 },
-	{ name = "Back 3/4", yaw = 150, pitch = 12, zoom = 1.0, fov = 32, fill = 0.8 },
-	{ name = "Top 3/4", yaw = 30, pitch = 40, zoom = 1.0, fov = 32, fill = 0.8 },
+	{ name = "Front 3/4", yaw = 28, pitch = 10, zoom = 1.0, fov = 70, fill = 0.8, fovChecked = true },
+	{ name = "Front", yaw = 0, pitch = 5, zoom = 1.0, fov = 70, fill = 0.8, fovChecked = true },
+	{ name = "Side", yaw = 90, pitch = 5, zoom = 1.0, fov = 70, fill = 0.8, fovChecked = true },
+	{ name = "Back 3/4", yaw = 150, pitch = 12, zoom = 1.0, fov = 70, fill = 0.8, fovChecked = true },
+	{ name = "Top 3/4", yaw = 30, pitch = 40, zoom = 1.0, fov = 70, fill = 0.8, fovChecked = true },
 } :: { Preset }
 
 function ThumbnailMath.getBuiltIn(name: string): Preset?
@@ -227,7 +232,9 @@ function ThumbnailMath.normalize(p: any): Preset
 		yaw = num(t.yaw, 30, -360, 360),
 		pitch = num(t.pitch, 12, -89, 89),
 		zoom = num(t.zoom, 1, 0.2, 5),
-		fov = num(t.fov, 30, 5, 90),
+		-- presets saved before the FOV was known carry 32: move them to Roblox's
+		fov = if t.fovChecked == true then num(t.fov, ThumbnailMath.ROBLOX_FOV, 5, 90) else ThumbnailMath.ROBLOX_FOV,
+		fovChecked = true,
 		fill = if t.fill == nil then nil else num(t.fill, 0.8, 0.2, 1),
 		lift = if t.lift == nil then nil else num(t.lift, 0, -0.5, 0.5),
 	}

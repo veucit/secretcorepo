@@ -16,6 +16,7 @@ local Store = require(Root.Studio.Store)
 local Preview = require(Root.Studio.Preview)
 local AutoFit = require(Root.Studio.AutoFit)
 local AccessoryBuilder = require(Root.Studio.AccessoryBuilder)
+local ContactSheet = require(script.Parent.ContactSheet)
 local FileImport = require(Root.Studio.FileImport)
 local EasyMode = require(Root.Studio.EasyMode)
 local HelperExport = require(Root.Studio.HelperExport)
@@ -65,12 +66,12 @@ function EasyScreen.build(app, page)
 		screen.setMesh({ kind = "file", file = file, name = file.Name })
 	end, { big = true, tooltip = "Choose the hair's .obj or .fbx file from your computer." })
 	local meshLabel = C.label(meshSec, "No hair picked yet.", { dim = true })
-	C.button(meshSec, "Use selected hair", function()
+	-- the selected hair as a mesh source (nil if the selection isn't one hair mesh)
+	local function selectedMesh(): any
 		local sel = Selection:Get()[1]
 		local mp = sel and AccessoryBuilder.resolveMeshPart(sel)
 		if not mp then
-			app:status("Select the imported hair in the Explorer first (the Model or MeshPart).", "warn")
-			return
+			return nil
 		end
 		-- the hair's own name, never "Handle": a selected Accessory/Model gives its name, and so does
 		-- the Accessory/Model around a selected Handle
@@ -79,7 +80,16 @@ function EasyScreen.build(app, page)
 			then holder.Name
 			elseif string.lower(mp.Name) == "handle" and mp.Parent and mp.Parent ~= workspace then mp.Parent.Name
 			else mp.Name
-		screen.setMesh({ kind = "part", part = mp :: MeshPart, name = name })
+		return { kind = "part", part = mp :: MeshPart, name = name }
+	end
+	screen.selectedMesh = selectedMesh
+	C.button(meshSec, "Use selected hair", function()
+		local src = selectedMesh()
+		if not src then
+			app:status("Select the imported hair in the Explorer first (the Model or MeshPart).", "warn")
+			return
+		end
+		screen.setMesh(src)
 	end, { tooltip = "Already imported? Select the hair in the Explorer, then click this." })
 	C.label(meshSec, "FBX file? Studio only lets plugins read OBJ. Use Home > Import 3D, select the hair in the Explorer, then click Use selected hair.", { dim = true, small = true })
 
@@ -386,6 +396,7 @@ function EasyScreen.build(app, page)
 	end, { big = true, tooltip = "Puts the hair on a test character next to the bounds box (green = OK)." })
 	local step = 0.05
 	local angle = 5
+	C.label(tweakSec, "Step: how far each move (studs) or tilt/turn (degrees) goes.", { dim = true, small = true })
 	local stepRow = C.grid(tweakSec, 5, 26)
 	local stepButtons = {}
 	local function markSteps()
@@ -393,11 +404,11 @@ function EasyScreen.build(app, page)
 			b.Text = (if k == step or k == angle then "● " else "") .. b:GetAttribute("label")
 		end
 	end
-	for _, st in { { 0.01, "0.01 stud" }, { 0.05, "0.05 stud" }, { 0.1, "0.1 stud" } } do
+	for _, st in { { 0.01, "0.01" }, { 0.05, "0.05" }, { 0.1, "0.1" } } do
 		local b = C.button(stepRow, st[2], function()
 			step = st[1]
 			markSteps()
-		end, { tooltip = "How far Up/Down/Forward/Back move the hair." })
+		end, { tooltip = "How far Up/Down/Forward/Back move the hair (studs)." })
 		b:SetAttribute("label", st[2])
 		stepButtons[st[1]] = b
 	end
@@ -428,7 +439,7 @@ function EasyScreen.build(app, page)
 			afterTweak()
 		end, { tooltip = m[3] .. " (all colors move together)." })
 	end
-	local turns = C.grid(tweakSec, 4, 30)
+	local turns = C.grid(tweakSec, 2, 30)
 	for _, t in {
 		{ "Tilt forward", function(a)
 			return CFrame.Angles(math.rad(-a), 0, 0)
@@ -454,7 +465,7 @@ function EasyScreen.build(app, page)
 			afterTweak()
 		end, { tooltip = t[1] .. " by the chosen angle (all colors together)." })
 	end
-	local sizes = C.grid(tweakSec, 3, 30)
+	local sizes = C.grid(tweakSec, 2, 30)
 	for _, z in { { "Bigger", 1.03 }, { "Smaller", 0.97 } } do
 		C.button(sizes, z[1], function()
 			if not app:master() then
@@ -467,7 +478,7 @@ function EasyScreen.build(app, page)
 			afterTweak()
 		end, { tooltip = "3% " .. string.lower(z[1]) .. " (all colors together)." })
 	end
-	C.button(sizes, "Remember my tweak", function()
+	C.button(tweakSec, "Remember my tweak", function()
 		local m = app:master()
 		local last = app.lastAutoFit
 		if not m or not last then
@@ -489,6 +500,52 @@ function EasyScreen.build(app, page)
 		app:status(msg, if ok then "pass" else "warn")
 	end, { primary = true, big = true, tooltip = "The fit (or thumbnail) looks right: make every color match it and carry on." })
 	continueBtn.Visible = false
+	-- what the thumbnail will be: the hair alone through its thumbnail camera, square like Roblox's
+	local thumbBox = C.new("Frame", {
+		Size = UDim2.fromOffset(200, 200),
+		BorderSizePixel = 0,
+		Visible = false,
+		Parent = batchSec,
+	}, { C.new("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+	Theme.bind(thumbBox, { BackgroundColor3 = "InputFieldBackground" })
+	-- move the thumbnail camera by hand (writes the same value Roblox's thumbnail tool does)
+	local thumbCam = C.grid(batchSec, 4, 26)
+	thumbCam.Visible = false
+	local thumbItem: Accessory? = nil
+	local function showThumbBox(acc: Accessory?, preset)
+		C.clear(thumbBox)
+		thumbBox.Visible = acc ~= nil
+		thumbCam.Visible = acc ~= nil
+		thumbItem = acc
+		if acc then
+			ContactSheet.viewport(thumbBox, acc, s.attachment, preset)
+		end
+	end
+	for _, b in {
+		{ "Closer", { zoom = 0.9 } },
+		{ "Farther", { zoom = 1.1 } },
+		{ "Higher", { pitch = 5 } },
+		{ "Lower", { pitch = -5 } },
+		{ "Orbit ⟲", { orbit = 10 } },
+		{ "Orbit ⟳", { orbit = -10 } },
+		{ "Reset", { reset = true } },
+	} do
+		C.button(thumbCam, b[1], function()
+			local acc = thumbItem
+			if not acc or not acc.Parent then
+				return
+			end
+			local preset = HairTypes.camera(state.hairType, s.thumbnail)
+			local ok, msg
+			Util.record("Thumbnail camera", function()
+				ok, msg = Thumbnail.adjust(acc, s.attachment, b[2], preset)
+			end)
+			app:status(msg, if ok then "pass" else "warn")
+			if ok and screen.thumbChanged then
+				screen.thumbChanged(acc)
+			end
+		end, { tooltip = "Moves this color's thumbnail camera. Continue gives every color the same one." })
+	end
 	local batch = {
 		stage = "idle",
 		message = "",
@@ -506,6 +563,9 @@ function EasyScreen.build(app, page)
 		batchLabel.Text = message
 		Theme.bind(batchLabel, { TextColor3 = if stage == "error" then "Fail" elseif stage:sub(1, 8) == "awaiting" then "Warn" else "DimmedText" })
 		continueBtn.Visible = stage == "awaiting_fit" or stage == "awaiting_thumb"
+		if stage ~= "awaiting_thumb" then
+			showThumbBox(nil)
+		end
 	end
 
 	function screen.batchInfo()
@@ -524,11 +584,20 @@ function EasyScreen.build(app, page)
 			pause_fit = batch.pauseFit,
 			pause_thumb = batch.pauseThumb,
 			picker = batch.picker,
+			thumb_view = if batch.stage == "awaiting_thumb" then Thumbnail.viewportState() else nil,
 		}
 	end
 
 	local function thumbPreset()
 		return HairTypes.camera(state.hairType, s.thumbnail)
+	end
+
+	-- a thumbnail camera changed (buttons here, or the AI's studioctl thumb): show it again
+	function screen.thumbChanged(acc: Accessory)
+		Thumbnail.previewInViewport(acc, thumbPreset())
+		if batch.stage == "awaiting_thumb" then
+			showThumbBox(acc, thumbPreset())
+		end
 	end
 
 	local function colorItems()
@@ -669,16 +738,17 @@ function EasyScreen.build(app, page)
 		screen.renderResults()
 		if batch.pauseThumb then
 			local items = colorItems()
-			if items[1] then
-				Selection:Set({ items[1] })
-				Thumbnail.previewInViewport(items[1], thumbPreset())
-			end
 			setStage(
 				"awaiting_thumb",
-				"Check the thumbnail (the 3D view shows it). To change it, use Roblox's UGC Custom Thumbnail Tool on "
+				"Check the thumbnail (the square picture here, and the 3D view, show it). To change it, use Roblox's UGC Custom Thumbnail Tool on "
 					.. (if items[1] then items[1].Name else "one color")
 					.. ", then click Continue: every color gets the same thumbnail."
 			)
+			if items[1] then
+				Selection:Set({ items[1] })
+				Thumbnail.previewInViewport(items[1], thumbPreset())
+				showThumbBox(items[1], thumbPreset())
+			end
 			return
 		end
 		finish(note)
@@ -767,7 +837,14 @@ function EasyScreen.build(app, page)
 			return true, "The file picker is opening in Studio.", { pickerSeq = picker.seq }
 		elseif op == "batch_start" then
 			if batch.stage == "making" or batch.stage == "fitting" then
-				return false, "A run is already going.", nil
+				return false, "A run is already going (" .. batch.stage .. "). Follow it with studioctl batch-status --follow.", nil
+			end
+			if string.sub(batch.stage, 1, 8) == "awaiting" and args.restart ~= true then
+				return false,
+					"A run is waiting for Noah ("
+						.. batch.stage
+						.. "). Use studioctl continue when he says it's right, follow it with studioctl batch-status --follow, or start over with batch-hair --restart.",
+					nil
 			end
 			if type(args.style) == "string" and args.style ~= "" then
 				state.style = args.style
@@ -798,8 +875,26 @@ function EasyScreen.build(app, page)
 				end
 				state.hairType = found
 			end
+			local meshNote = nil
 			if not state.mesh then
-				return false, "No hair mesh yet: pick one first (studioctl pick --mesh).", nil
+				-- no OBJ picked: this style's existing master hair, else the hair selected in the Explorer
+				local master = Store.getMaster(state.style)
+				local handle = master and Util.findHandle(master)
+				if handle and handle:IsA("MeshPart") then
+					screen.setMesh({ kind = "part", part = handle, name = state.style })
+					meshNote = "Using the existing " .. state.style .. " master hair as the mesh."
+				else
+					local src = selectedMesh()
+					if src then
+						screen.setMesh(src)
+						meshNote = "Using the selected hair (" .. src.name .. ") as the mesh."
+					end
+				end
+			end
+			if not state.mesh then
+				return false,
+					"No hair mesh yet. Either pick an OBJ (studioctl pick --mesh), or ask Noah to select the imported hair in Studio's Explorer and run again (or click Use selected hair).",
+					nil
 			end
 			if #state.textures == 0 then
 				return false, "No textures yet: pick them first (studioctl pick --textures).", nil
@@ -809,7 +904,7 @@ function EasyScreen.build(app, page)
 			batch.made = 0
 			setStage("making", "Starting…")
 			task.spawn(runBatch)
-			return true, "started", nil
+			return true, if meshNote then "started. " .. meshNote else "started", nil
 		elseif op == "continue" then
 			if batch.stage == "awaiting_fit" then
 				task.spawn(afterFit)

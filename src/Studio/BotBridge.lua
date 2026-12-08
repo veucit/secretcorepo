@@ -34,6 +34,9 @@ local SchemaClean = require(script.Parent.SchemaClean)
 local AccessoryBuilder = require(script.Parent.AccessoryBuilder)
 local EasyMode = require(script.Parent.EasyMode)
 local Inspector = require(script.Parent.Inspector)
+local Thumbnail = require(script.Parent.Thumbnail)
+local HairTypes = require(Root.Core.HairTypes)
+local ThumbnailMath = require(Root.Core.ThumbnailMath)
 
 local BotBridge = {}
 BotBridge.__index = BotBridge
@@ -195,6 +198,8 @@ BotBridge.OPS = {
 	"open_save",
 	"mark_uploaded",
 	"inspect_thumb",
+	"thumb_adjust",
+	"thumb_view",
 	"pick_mesh",
 	"pick_textures",
 	"batch_start",
@@ -393,8 +398,71 @@ function BotBridge:run(cmd): (boolean, string, any)
 		end
 		if handle then
 			table.insert(lines, string.format("  Handle size (%.3f, %.3f, %.3f)", handle.Size.X, handle.Size.Y, handle.Size.Z))
+			-- how much of a square picture the hair's box takes from that camera, at a few fields of
+			-- view (Roblox doesn't publish its thumbnail FOV, so compare with an official-tool thumbnail)
+			local value = cfg:FindFirstChildWhichIsA("CFrameValue")
+			local s = self.deps.settings()
+			local ours = ThumbnailMath.normalize(s.thumbnail).fov
+			if value then
+				table.insert(
+					lines,
+					string.format("  Roblox's thumbnail camera: FOV %d (vertical, square picture); our framing uses FOV %g", ThumbnailMath.ROBLOX_FOV, ours)
+				)
+				local okF, text = pcall(function()
+					local cam = handle.CFrame * (value :: CFrameValue).Value
+					local out = {}
+					for _, fov in { 20, 32, 50, 70 } do
+						local t = math.tan(math.rad(fov) / 2)
+						local umin, umax, vmin, vmax = math.huge, -math.huge, math.huge, -math.huge
+						local behind = false
+						for _, sx in { -1, 1 } do
+							for _, sy in { -1, 1 } do
+								for _, sz in { -1, 1 } do
+									local wp = handle.CFrame:PointToWorldSpace(Vector3.new(sx, sy, sz) * handle.Size / 2)
+									local p = cam:PointToObjectSpace(wp)
+									if p.Z >= -1e-3 then
+										behind = true
+									end
+									local u, v = p.X / (-p.Z * t), p.Y / (-p.Z * t)
+									umin, umax, vmin, vmax = math.min(umin, u), math.max(umax, u), math.min(vmin, v), math.max(vmax, v)
+								end
+							end
+						end
+						if behind then
+							return "the camera is inside or behind the hair's box"
+						end
+						local fill = math.max(math.abs(umin), math.abs(umax), math.abs(vmin), math.abs(vmax))
+						table.insert(out, string.format("FOV %d: fills %d%%, centre off by (%.2f, %.2f)", fov, math.floor(fill * 100 + 0.5), (umin + umax) / 2, (vmin + vmax) / 2))
+					end
+					return table.concat(out, "; ")
+				end)
+				table.insert(lines, "  Framing from this camera: " .. (if okF then text else "couldn't work it out"))
+			end
 		end
 		return true, table.concat(lines, "\n"), where
+	elseif cmd.op == "thumb_adjust" or cmd.op == "thumb_view" then
+		local s = self.deps.settings()
+		local fs = self.deps.fitFor(e.accessory)
+		local attachment = if type(fs) == "table" and fs.attachment then fs.attachment else s.attachment
+		local info = easyInfo(self)
+		local hairType = if info and type(info.hair_type) == "string" then info.hair_type else s.hairType
+		local preset = HairTypes.camera(hairType or "None", s.thumbnail)
+		local ok, msg = true, "The 3D view shows this item's thumbnail camera."
+		if cmd.op == "thumb_adjust" then
+			local args = if type(cmd.args) == "table" then cmd.args else {}
+			Util.record("Thumbnail camera (AI helper)", function()
+				ok, msg = Thumbnail.adjust(e.accessory, attachment, args, preset)
+			end)
+		end
+		if ok then
+			local easy = self.deps.easy and self.deps.easy()
+			if easy and easy.thumbChanged then
+				pcall(easy.thumbChanged, e.accessory)
+			else
+				Thumbnail.previewInViewport(e.accessory, preset)
+			end
+		end
+		return ok, msg, where
 	elseif cmd.op == "mark_uploaded" then
 		Util.record("Mark uploaded (AI helper)", function()
 			Store.setMeta(e.wrapper, "Uploaded", true)

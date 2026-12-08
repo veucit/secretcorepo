@@ -214,7 +214,14 @@ function C.button(parent: Instance, text: string, onClick: () -> (), opts: { pri
 		Size = if o.width then UDim2.new(0, o.width, 0, height) else UDim2.new(1, 0, 0, height),
 		BorderSizePixel = 0,
 		Parent = parent,
-	}, { corner(4) })
+	}, {
+		corner(4),
+		-- long labels in narrow cells shrink (down to 9 px) instead of spilling onto the next button
+		C.new("UITextSizeConstraint", { MaxTextSize = if o.big then Theme.TextSize + 3 else Theme.TextSize, MinTextSize = 9 }),
+		C.new("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }),
+	})
+	b.TextScaled = true
+	b.TextWrapped = true
 	if not o.primary and not o.danger then
 		stroke("Border").Parent = b
 	end

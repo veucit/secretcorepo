@@ -22,11 +22,11 @@ export type Preset = { name: string?, yaw: number, pitch: number, zoom: number, 
 ThumbnailMath.ROBLOX_FOV = 70
 
 ThumbnailMath.BuiltIn = {
-	{ name = "Front 3/4", yaw = 28, pitch = 10, zoom = 1.0, fov = 70, fill = 0.8, fovChecked = true },
-	{ name = "Front", yaw = 0, pitch = 5, zoom = 1.0, fov = 70, fill = 0.8, fovChecked = true },
-	{ name = "Side", yaw = 90, pitch = 5, zoom = 1.0, fov = 70, fill = 0.8, fovChecked = true },
-	{ name = "Back 3/4", yaw = 150, pitch = 12, zoom = 1.0, fov = 70, fill = 0.8, fovChecked = true },
-	{ name = "Top 3/4", yaw = 30, pitch = 40, zoom = 1.0, fov = 70, fill = 0.8, fovChecked = true },
+	{ name = "Front 3/4", yaw = 28, pitch = 14, zoom = 1.0, fov = 70, fill = 0.85, fovChecked = true },
+	{ name = "Front", yaw = 0, pitch = 5, zoom = 1.0, fov = 70, fill = 0.85, fovChecked = true },
+	{ name = "Side", yaw = 90, pitch = 5, zoom = 1.0, fov = 70, fill = 0.85, fovChecked = true },
+	{ name = "Back 3/4", yaw = 150, pitch = 12, zoom = 1.0, fov = 70, fill = 0.85, fovChecked = true },
+	{ name = "Top 3/4", yaw = 30, pitch = 40, zoom = 1.0, fov = 70, fill = 0.85, fovChecked = true },
 } :: { Preset }
 
 function ThumbnailMath.getBuiltIn(name: string): Preset?
@@ -195,7 +195,21 @@ function ThumbnailMath.frame(center: Vec3, size: Vec3, preset: Preset): (Vec3, V
 	aim, dist = best.aim, best.dist -- the closest it got (exact for any normal camera)
 	-- lift: the hair sits higher (+) or lower (-) in the picture, so the camera aims the other way
 	local lift = (preset.lift or 0) * size.y
-	aim = { x = aim.x - up.x * lift, y = aim.y - up.y * lift, z = aim.z - up.z * lift }
+	if lift ~= 0 then
+		aim = { x = aim.x - up.x * lift, y = aim.y - up.y * lift, z = aim.z - up.z * lift }
+		-- the hair moved off centre: step back (or in) so its farthest corner is at `fill` again,
+		-- never pushed out of the picture
+		for _ = 1, 80 do
+			local m = 0
+			for _, q in ThumbnailMath.project(center, size, eyeAt(aim, dist), aim, preset.fov) do
+				m = math.max(m, math.abs(q.u), math.abs(q.v))
+			end
+			if m ~= m or math.abs(m - fill) < 1e-6 then
+				break
+			end
+			dist *= 1 + (m - fill) * 0.5
+		end
+	end
 	return eyeAt(aim, dist * math.max(preset.zoom, 0.05)), aim
 end
 
@@ -227,6 +241,16 @@ function ThumbnailMath.normalize(p: any): Preset
 		return math.clamp(v, lo, hi)
 	end
 	local t = if type(p) == "table" then p else {}
+	if t.fovChecked ~= true and type(t.name) == "string" then
+		-- a built-in preset saved before the FOV was known: take today's version of it whole
+		local b = ThumbnailMath.getBuiltIn(t.name)
+		if b then
+			local fill, lift = t.fill, t.lift -- set per hair type on top of the preset: keep them
+			t = table.clone(b)
+			t.fill = if fill ~= nil then fill else b.fill
+			t.lift = lift
+		end
+	end
 	return {
 		name = if type(t.name) == "string" then t.name else "Custom",
 		yaw = num(t.yaw, 30, -360, 360),

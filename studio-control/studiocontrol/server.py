@@ -14,7 +14,7 @@ for it, on purpose.
   POST /pick {"kind": "mesh"|"textures", "folder": "...", "files": [...], "all": false}   load files through Studio's picker
   POST /easy {"op": "batch_start"|"batch_status"|"continue", "args": {...}}   the plugin's hands-free run
   POST /thumb-info {"title": "..."}   what an item's thumbnail looks like inside
-  POST /thumb     {"title": "...", "zoom": 0.8, "orbit": 15, "pitch": -5, "reset": false, "view_only": false}
+  POST /thumb     {"title": "...", "zoom": 0.8, "distance": 1.9, "orbit": 15, "pitch": -5, "reset": false, "view_only": false}
                   move an item's thumbnail camera (or only show it in the 3D view)
   POST /discard {"window": DIALOG}   close an upload form without uploading (Escape, then Discard)
   POST /await-upload {"window": DIALOG, "timeout": 60}   after fill-item: wait for Roblox's answer
@@ -979,7 +979,7 @@ class Controller:
         if not hit:
             raise Refused(f"No item called {title}.", 404)
         args = {}
-        limits = {"zoom": (0.2, 5.0), "orbit": (-180.0, 180.0), "pitch": (-90.0, 90.0)}
+        limits = {"zoom": (0.2, 5.0), "distance": (0.3, 50.0), "orbit": (-180.0, 180.0), "pitch": (-90.0, 90.0)}
         for k, (lo, hi) in limits.items():
             v = (change or {}).get(k)
             if v is None:
@@ -990,7 +990,7 @@ class Controller:
         if (change or {}).get("reset") is True:
             args = {"reset": True}
         if not view_only and not args:
-            raise Refused("Give zoom, orbit, pitch or reset.", 400)
+            raise Refused("Give zoom, distance, orbit, pitch or reset.", 400)
         op = "thumb_view" if view_only else "thumb_adjust"
         res = self.bridge.command(op, hit["title"], item=hit.get("id"), args=args or None)
         self.on_event(f"thumbnail camera: {hit['title']} {args or 'view'} -> {res.get('message')}")

@@ -189,21 +189,37 @@ return function(t)
 		end)
 		it("frames for Roblox's 70 degree thumbnail camera, and moves old 32 degree presets to it", function()
 			expect(ThumbnailMath.BuiltIn[1].fov).to.equal(70)
-			expect(ThumbnailMath.normalize({ name = "Front 3/4", yaw = 28, pitch = 10, zoom = 1, fov = 32 }).fov).to.equal(70)
+			local moved = ThumbnailMath.normalize({ name = "Front 3/4", yaw = 28, pitch = 10, zoom = 1, fov = 32, fill = 0.8 })
+			expect(moved.fov).to.equal(70)
+			expect(moved.pitch).to.equal(ThumbnailMath.BuiltIn[1].pitch) -- today's built-in, whole
+			expect(ThumbnailMath.normalize({ name = "Custom", yaw = 5, pitch = 3, zoom = 1, fov = 32 }).yaw).to.equal(5)
 			expect(ThumbnailMath.normalize({ yaw = 28, pitch = 10, zoom = 1, fov = 50, fovChecked = true }).fov).to.equal(50)
 			-- the test hair (Handle 1.75 x 0.656 x 1.5): v1.15 put the camera 5.35 studs away; at 70
-			-- degrees, 80% fill is under 2.6 studs
+			-- degrees, 85% fill is about 2 studs (Noah's hand-tuned camera: 1.93)
 			local c, sz = { x = 0, y = 0, z = 0 }, { x = 1.75, y = 0.656, z = 1.499 }
 			local p = ThumbnailMath.normalize(ThumbnailMath.BuiltIn[1])
 			local eye, aim = ThumbnailMath.frame(c, sz, p)
 			local dist = math.sqrt((eye.x - aim.x) ^ 2 + (eye.y - aim.y) ^ 2 + (eye.z - aim.z) ^ 2)
-			expect(dist < 2.6 and dist > 1).to.equal(true)
+			expect(dist < 2.3 and dist > 1.6).to.equal(true)
 			local m = 0
 			for _, q in ThumbnailMath.project(c, sz, eye, aim, 70) do
 				m = math.max(m, math.abs(q.u), math.abs(q.v))
 			end
-			expect(m).to.be.near(0.8, 2e-3)
+			expect(m).to.be.near(0.85, 2e-3)
 			expect(eye.z < 0 and eye.x > 0 and eye.y > 0).to.equal(true) -- in front (-Z), 3/4, a little above
+		end)
+		it("a lift moves the hair but keeps the fill (never out of the picture)", function()
+			local c, sz = { x = 0, y = 0, z = 0 }, { x = 1.55, y = 1.43, z = 1.49 }
+			local p = { yaw = 28, pitch = 14, zoom = 1, fov = 70, fill = 0.9, lift = 0.5 }
+			local eye, aim = ThumbnailMath.frame(c, sz, p)
+			local m = 0
+			for _, q in ThumbnailMath.project(c, sz, eye, aim, 70) do
+				m = math.max(m, math.abs(q.u), math.abs(q.v))
+			end
+			expect(m).to.be.near(0.9, 1e-3) -- still the asked-for fill, off centre
+			local h = ThumbnailMath.normalize({ name = "Front 3/4", yaw = 28, pitch = 10, zoom = 1, fov = 32, fill = 0.86, lift = 0.04 })
+			expect(h.fill).to.equal(0.86) -- a hair type's fill survives the move to FOV 70
+			expect(h.lift).to.equal(0.04)
 		end)
 		it("lift moves the hair up or down in the picture", function()
 			local c, sz = { x = 0, y = 0, z = 0 }, { x = 2, y = 4, z = 2 }

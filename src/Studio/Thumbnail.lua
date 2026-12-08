@@ -163,8 +163,16 @@ function Thumbnail.adjust(accessory: Accessory, attachmentName: string, change: 
 		cam = CFrame.new(pivot + (cam.Position - pivot) * f) * cam.Rotation
 		table.insert(done, string.format("distance x%.2f", f))
 	end
+	if type(change.distance) == "number" and change.distance == change.distance then
+		local d = math.clamp(change.distance, 0.3, 50)
+		local o = cam.Position - pivot
+		if o.Magnitude > 1e-4 then
+			cam = CFrame.new(pivot + o.Unit * d) * cam.Rotation
+			table.insert(done, string.format("distance %.2f studs", d))
+		end
+	end
 	if #done == 0 then
-		return false, "Nothing to change (give zoom, orbit, pitch or reset)."
+		return false, "Nothing to change (give zoom, distance, orbit, pitch or reset)."
 	end
 	(value :: CFrameValue).Value = part.CFrame:Inverse() * cam
 	return true, "Thumbnail camera: " .. table.concat(done, ", ") .. string.format(" (now %.2f studs from the hair's middle).", (cam.Position - pivot).Magnitude)

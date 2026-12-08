@@ -27,14 +27,16 @@ PC and answers in one line. Use `text` before `shot`; screenshots cost the most.
   studioctl continue                         after Noah says the fit/thumbnail is right
   studioctl thumb-info "Title"               what an item's thumbnail looks like inside (and how much
                                              of the picture the hair fills at FOV 20/32/50/70)
-  studioctl thumb "Title" [--zoom 0.8] [--orbit 15] [--pitch -5] [--reset]
+  studioctl thumb "Title" [--zoom 0.8] [--distance 1.9] [--orbit 15] [--pitch -5] [--reset] [--shot]
                                              move its thumbnail camera: zoom = distance x (0.8 =
-                                             closer), orbit/pitch in degrees (pitch + = higher).
+                                             closer), distance = studs from the hair's middle,
+                                             orbit/pitch in degrees (pitch + = higher). --shot:
+                                             then show it in the 3D view and take a screenshot.
                                              At a --pause-thumb pause, `continue` copies it to
                                              every color.
-  studioctl thumb-view "Title"               point Studio's 3D view through its thumbnail camera
-                                             (then `shot` to see it; the thumbnail is the square
-                                             in the middle, full height)
+  studioctl thumb-view "Title" [--shot]      point Studio's 3D view through its thumbnail camera
+                                             (--shot: and take a screenshot; the thumbnail is the
+                                             square in the middle of the 3D view, full height)
   studioctl discard --window ID                close an upload form without uploading (Escape, Discard)
   studioctl run-all [--submit [--stop-at-confirm]] [--limit N]
                                              fill-item every Ready item in turn; one JSON line each
@@ -370,6 +372,23 @@ def run_all(conf, url, key, a):
     return 0
 
 
+def take_shot(conf, url, key, window, max_width, png_format):
+    """Screenshot a Studio window into SHOTS; returns the path and a line about it."""
+    wid = pick_window(conf, url, key, window)
+    q = f"/screenshot?window={wid}" + (f"&max_width={max_width}" if max_width else "") + ("&format=png" if png_format else "")
+    _, headers, png = call(url, key, "GET", q)
+    os.makedirs(SHOTS, exist_ok=True)
+    ext = "png" if png[:4] == b"\x89PNG" else "jpg"
+    path = os.path.join(SHOTS, f"studio-{wid}-{int(time.time() * 1000)}.{ext}")
+    with open(path, "wb") as f:
+        f.write(png)
+    conf["window"] = wid
+    save_conf(conf)
+    h = {k.lower(): v for k, v in headers.items()}
+    title = json.loads(h.get("x-window-title", '""'))
+    return path + "\n" + f"window {wid} \"{title}\" - click coordinates are pixels in this image (scale {h.get('x-scale')})"
+
+
 def pick_window(conf, url, key, given):
     if given is not None:
         return given
@@ -448,11 +467,18 @@ def main(argv=None):
     p = sub.add_parser("thumb")
     p.add_argument("title", help="item title or id")
     p.add_argument("--zoom", type=float, help="distance multiplier (0.8 = 20%% closer)")
+    p.add_argument("--distance", type=float, help="studs from the middle of the hair")
     p.add_argument("--orbit", type=float, help="degrees around the hair (+ = counter-clockwise from above)")
     p.add_argument("--pitch", type=float, help="degrees up (+) or down (-)")
     p.add_argument("--reset", action="store_true", help="back to the automatic framing")
+    p.add_argument("--shot", action="store_true", help="then show it in the 3D view and take a screenshot")
+    p.add_argument("--window", type=int)
+    p.add_argument("--max-width", type=int)
     p = sub.add_parser("thumb-view")
     p.add_argument("title", help="item title or id")
+    p.add_argument("--shot", action="store_true", help="and take a screenshot")
+    p.add_argument("--window", type=int)
+    p.add_argument("--max-width", type=int)
     p = sub.add_parser("discard")
     p.add_argument("--window", type=int, help="the upload window (fill-item's \"dialog\")")
     p = sub.add_parser("run-all")
@@ -526,20 +552,7 @@ def main(argv=None):
                 r = w["rect"]
                 print(f"{w['id']}\t{r[2] - r[0]}x{r[3] - r[1]}\t{'FRONT' if w['foreground'] else '     '}\t{w['title']}")
         elif a.cmd == "shot":
-            wid = pick_window(conf, url, key, a.window)
-            q = f"/screenshot?window={wid}" + (f"&max_width={a.max_width}" if a.max_width else "") + ("&format=png" if a.png else "")
-            _, headers, png = call(url, key, "GET", q)
-            os.makedirs(SHOTS, exist_ok=True)
-            ext = "png" if png[:4] == b"\x89PNG" else "jpg"
-            path = os.path.join(SHOTS, f"studio-{wid}-{int(time.time() * 1000)}.{ext}")
-            with open(path, "wb") as f:
-                f.write(png)
-            conf["window"] = wid
-            save_conf(conf)
-            h = {k.lower(): v for k, v in headers.items()}
-            title = json.loads(h.get("x-window-title", '""'))
-            print(path)
-            print(f"window {wid} \"{title}\" - click coordinates are pixels in this image (scale {h.get('x-scale')})")
+            print(take_shot(conf, url, key, a.window, a.max_width, a.png))
         elif a.cmd == "click" and a.at_ocr:
             body = {"text": a.at_ocr, "button": "right" if a.right else "left", "double": a.double, "nth": a.nth}
             wid = a.window if a.window is not None else conf.get("window")
@@ -680,13 +693,19 @@ def main(argv=None):
         elif a.cmd in ("thumb", "thumb-view"):
             body = {"title": a.title, "view_only": a.cmd == "thumb-view"}
             if a.cmd == "thumb":
-                body.update({k: v for k, v in (("zoom", a.zoom), ("orbit", a.orbit), ("pitch", a.pitch)) if v is not None})
+                body.update({k: v for k, v in (("zoom", a.zoom), ("distance", a.distance), ("orbit", a.orbit),
+                                                 ("pitch", a.pitch)) if v is not None})
                 if a.reset:
                     body["reset"] = True
             r = post(url, key, "/thumb", body)
             print(("OK: " if r["ok"] else "NOT NOW: ") + str(r["message"]))
             if not r["ok"]:
                 return 2
+            if a.shot:
+                if a.cmd == "thumb":
+                    post(url, key, "/thumb", {"title": a.title, "view_only": True})
+                time.sleep(1.2)  # the plugin sets the 3D view again after a moment
+                print(take_shot(conf, url, key, a.window, a.max_width, False))
         elif a.cmd == "thumb-info":
             r = post(url, key, "/thumb-info", {"title": a.title})
             print(r["message"])

@@ -1743,6 +1743,8 @@ local okZ, zMsg = bot:run({ op = "thumb_adjust", item = bot:idFor(tAcc), args = 
 check(okZ and camDist(tAcc) < d0, "thumb zoom 0.8 moves the camera closer: " .. tostring(zMsg))
 local okO = bot:run({ op = "thumb_adjust", item = bot:idFor(tAcc), args = { orbit = 15, pitch = -5 } })
 check(okO, "thumb orbit/pitch")
+local okD = bot:run({ op = "thumb_adjust", item = bot:idFor(tAcc), args = { distance = 1.5 } })
+check(okD, "thumb distance")
 local okR = bot:run({ op = "thumb_adjust", item = bot:idFor(tAcc), args = { reset = true } })
 check(okR and math.abs(camDist(tAcc) - d0) < 1e-3, "thumb reset goes back to the automatic framing")
 check(bot:run({ op = "thumb_adjust", item = bot:idFor(tAcc), args = {} }) == false, "thumb with nothing to change says no")

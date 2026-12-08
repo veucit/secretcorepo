@@ -101,9 +101,10 @@ When Noah gives you one hair mesh and several color textures (in his Downloads f
 ./studioctl.exe selftest
 ```
 
-Checks the plugin (one copy, current), the first Ready item's automatic thumbnail (70-95% of
-the picture at Roblox's FOV 70), then fills its upload form, reads every field back (Content Type,
-Asset Type, Title, Description, Creator) and closes the form WITHOUT uploading. One PASS/FAIL
+Checks the plugin (one copy, same version as Studio Control), the first Ready item's automatic thumbnail (70-95% of
+the picture at Roblox's FOV 70), then fills its upload form, reads Asset Type, Title, Description and Creator back
+(Content Type counts as right when the hair categories showed) and closes the form WITHOUT
+uploading. If the fill stops part-way it leaves the form for Noah to close (a list may be open). One PASS/FAIL
 line each and `RESULT: PASS|FAIL` at the end. Give it a title to test another item.
 
 ## When something unexpected happens

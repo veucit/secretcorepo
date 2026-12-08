@@ -2152,6 +2152,19 @@ class PickTests(unittest.TestCase):
         self.assertIn(("cancel",), self.typed)
 
 
+class ReadBackTests(unittest.TestCase):
+    def test_title_and_description_tolerate_ocr_but_not_another_colour(self):
+        from studiocontrol import fillitem
+        m = fillitem._set_match
+        self.assertEqual(m("Bob Hair (Black)", "Bob Hair (Black)")[0], 2)
+        self.assertEqual(m("B0b Hair (Blacк)", "Bob Hair (Black)")[0], 2)
+        self.assertEqual(m("Bob Hair (Brown)", "Bob Hair (Black)")[0], 0)
+        self.assertEqual(m("Secret Co Messy Wolfcut Hair (Blue)", "Secret Co Messy Wolfcut Hair (Black)")[0], 0)
+        self.assertEqual(m("Secret Co Messy Wolfcut H...", "Secret Co Messy Wolfcut Hair (Black)")[0], 1)
+        self.assertEqual(m("Soft messy hair for your", "Soft messy hair for your avatar. Made by Secret Co.")[0], 1)
+        self.assertEqual(m("12/1000", "Soft messy hair")[0], 0)
+
+
 class RunAllTests(unittest.TestCase):
     """studioctl run-all, with the server faked."""
 
@@ -2268,7 +2281,6 @@ class RunAllTests(unittest.TestCase):
                 return {"ok": True, "closed": True}
             return old_post(url, key, path, body, timeout)
         studioctl.post, studioctl.get_json = post, get_json
-        self.addCleanup(setattr, studioctl, "get_json", old_get)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = studioctl.selftest({}, "u", "k", argparse.Namespace(title=None))
@@ -2279,7 +2291,6 @@ class RunAllTests(unittest.TestCase):
         self.assertEqual(sent[2][1], {"window": 7})
 
     def test_selftest_reports_a_wrong_field(self):
-        old_get = studioctl.get_json
 
         def get_json(url, key, path):
             if path == "/status":
@@ -2292,13 +2303,69 @@ class RunAllTests(unittest.TestCase):
                     {"field": "Creator", "want": "Secret Co", "shows": "Secret Corp", "ok": False}]}
             return {"ok": True, "message": "FOV 70: fills 86%"}
         studioctl.post, studioctl.get_json = post, get_json
-        self.addCleanup(setattr, studioctl, "get_json", old_get)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = studioctl.selftest({}, "u", "k", argparse.Namespace(title=None))
         self.assertEqual(code, 2)
         self.assertIn("FAIL    Creator", out.getvalue())
         self.assertIn("RESULT: FAIL", out.getvalue())
+
+    def _selftest(self, fill=None, status=None, refuse=()):
+        sent = []
+
+        def get_json(url, key, path):
+            if path == "/status":
+                return status or {"version": "1.17", "plugin": {"copies": 1, "versions": ["1.17"], "warning": None}}
+            if path == "/windows":
+                return {"windows": [{"id": 9, "title": "Asset Configuration"}]}
+            return {"items": [{"id": "a1", "title": "Bob Hair (Black)", "status": "Ready"}]}
+
+        def post(url, key, path, body, timeout=30):
+            sent.append(path)
+            if path in refuse:
+                raise studioctl.Refused("Noah paused remote control")
+            if path == "/fill-item":
+                return fill
+            if path == "/discard":
+                return {"ok": True}
+            return {"ok": True, "message": "FOV 70: fills 86%"}
+        studioctl.post, studioctl.get_json = post, get_json
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = studioctl.selftest({}, "u", "k", argparse.Namespace(title=None))
+        return code, out.getvalue(), sent
+
+    def test_selftest_leaves_a_half_filled_form_alone(self):
+        # fill stopped in a list: closing the window would press Escape on an open list
+        code, out, sent = self._selftest({"ok": False, "stage": "fill", "message": "couldn't find Hair", "dialog": 7})
+        self.assertEqual(code, 2)
+        self.assertNotIn("/discard", sent)
+        self.assertIn("close the form by hand", out)
+        self.assertIn("RESULT: FAIL", out)
+
+    def test_selftest_closes_the_form_after_a_failed_check(self):
+        code, out, sent = self._selftest({"ok": False, "stage": "check", "message": "Title wrong"})
+        self.assertEqual(code, 2)
+        self.assertIn("/discard", sent)  # lists are closed by then; window found by title
+
+    def test_selftest_never_opened_form_is_not_closed(self):
+        code, out, sent = self._selftest({"ok": False, "stage": "open", "message": "didn't open"})
+        self.assertNotIn("/discard", sent)
+        self.assertIn("the form never opened", out)
+
+    def test_selftest_prints_a_result_when_a_step_is_refused(self):
+        code, out, sent = self._selftest(None, refuse=("/thumb-info", "/fill-item"))
+        self.assertEqual(code, 2)
+        self.assertNotIn("/discard", sent)
+        self.assertTrue(out.rstrip().endswith("RESULT: FAIL"), out)
+
+    def test_selftest_fails_an_old_plugin(self):
+        ok_fill = {"ok": True, "stage": "filled", "dialog": 7, "fields": []}
+        code, out, _ = self._selftest(ok_fill, status={"version": "1.17", "plugin": {"copies": 1, "versions": ["1.16"]}})
+        self.assertEqual(code, 2)
+        self.assertIn("Install / update Studio plugin", out)
+        code, out, _ = self._selftest(ok_fill, status={"version": "dev", "plugin": {"copies": 1, "versions": ["1.16"]}})
+        self.assertEqual(code, 0, out)
 
     def test_batch_hair_waits_at_the_fit_then_hands_over(self):
         sent = self._fake_easy(["making", "awaiting_fit", "awaiting_fit", "fitting", "done"])

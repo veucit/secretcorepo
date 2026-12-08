@@ -795,6 +795,31 @@ def _fill_by_screen(ctl, r, dlg, item, note, at, submit, steps, stop_at_confirm=
     return out
 
 
+_COUNTER = re.compile(r"^\d+\s*/\s*\d+$")
+_DOTS = re.compile(r"(\.\.\.|\u2026)\s*$")
+
+
+def _set_match(shows, want):
+    """How well an OCR'd box line matches the text typed into it: (2 = the same, allowing a few
+    OCR slips; 1 = the box cuts the text off and what shows is its start; 0 = different), note."""
+    import difflib
+    got = "".join(ch for ch in _ocr_key(_DOTS.sub("", shows)) if ch.isalnum())
+    key = "".join(ch for ch in _ocr_key(want) if ch.isalnum())
+    if not got or not key:
+        return 0, ""
+
+    def slips(a, b):  # letters that differ; a colour name differing is several, an OCR slip one
+        same = sum(m.size for m in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
+        return max(len(a), len(b)) - same
+    allowed = 1 + len(key) // 20
+    if slips(got, key) <= allowed:
+        return 2, "" if got == key else "OCR slips"
+    cut = bool(_DOTS.search(shows)) or len(got) <= len(key) - 3  # a cut-off box, not a near miss
+    if cut and 8 <= len(got) < len(key) and slips(got, key[:len(got)]) <= 1:
+        return 1, f"only the first {len(got)} of {len(key)} letters show"
+    return 0, ""
+
+
 def _read_back(sc, r, item, lines):
     """Read every field back off the finished form: [{field, want, shows, ok}]. Content Type is a
     pair of round buttons OCR can't tell apart: it counts as right when the hair categories (which
@@ -818,16 +843,21 @@ def _read_back(sc, r, item, lines):
             want = _fmt(f["value"], item)
             if not want.strip():
                 continue
+            first = want.strip().splitlines()[0]
             lab = sc.label(lines, f["set"])
-            row = sc.row(lines, lab) if lab else []
-            below = [] if not lab else sorted([(t, rc) for t, rc in lines if 0 < _cy(rc) - _cy(lab) <= 40
-                                               and rc[0] >= lab[0] - 4], key=lambda x: x[1][1])
-            shows = row[0][0] if row else (below[0][0] if below else "")
-            first = _ocr_key(want.strip().splitlines()[0])
-            got = _ocr_key(shows)
-            # a long text is cut off (or wrapped) in its box: what shows must be the start of it
-            ok = bool(got) and (got == first or (len(got) >= 8 and first.startswith(got[: max(8, len(got) - 3)])))
-            out.append({"field": f["set"][0], "want": want.strip().splitlines()[0], "shows": shows, "ok": ok})
+            if not lab:
+                out.append({"field": f["set"][0], "want": first, "shows": "(not on the form)", "ok": False})
+                continue
+            # what the box shows: the label's row, or the lines just under it (a description box
+            # holds several lines, and a "12/1000" counter can sit on the label row)
+            cands = [t for t, _ in sc.row(lines, lab)]
+            cands += [t for t, rc in sorted(lines, key=lambda x: x[1][1])
+                      if 0 < _cy(rc) - _cy(lab) <= 70 and rc[0] >= lab[0] - 4]
+            cands = [t for t in cands if _ocr_key(t) and not _COUNTER.match(t.strip())]
+            best = max(((_set_match(t, first), t) for t in cands), default=((False, ""), ""), key=lambda x: x[0][0])
+            (ok, note), shows = best
+            out.append({"field": f["set"][0], "want": first, "shows": shows, "ok": ok == 2 or ok == 1,
+                        **({"note": note} if note else {})})
     cats = [x for x in out if x["field"] == r["fields"][1]["choose"][0]] if len(r["fields"]) > 1 and "choose" in r["fields"][1] else []
     for f in r["fields"]:
         if f.get("radio") and "choose" in f:

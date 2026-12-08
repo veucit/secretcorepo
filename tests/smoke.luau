@@ -1670,7 +1670,7 @@ check(bot:run({ op = "continue" }) == false, "continue with nothing waiting says
 local okRun2 = bot:run({ op = "batch_start", args = { pause_fit = false, pause_thumb = true } })
 einfo = bot:snapshot().easy
 check(okRun2 and einfo.stage == "awaiting_thumb", "pauses for the thumbnail: " .. einfo.stage)
-check(einfo.thumb_view ~= nil and einfo.thumb_view.matches == true and einfo.thumb_view.fov == 70, "at the pause the 3D view already is the thumbnail camera (FOV 70)")
+check(einfo.thumb_view ~= nil and einfo.thumb_view.matches == true and einfo.thumb_view.fov == 70, "at the pause the 3D view is the thumbnail camera (FOV 70)")
 check(string.find(einfo.message, "buttons below", 1, true) ~= nil and string.find(einfo.message, "Custom Thumbnail Tool", 1, true) == nil, "the pause message points at the plugin's buttons, not Roblox's tool")
 bobItems = {}
 for _, e in Store.listItems() do

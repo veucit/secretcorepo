@@ -39,7 +39,7 @@ PC and answers in one line. Use `text` before `shot`; screenshots cost the most.
                                              square in the middle of the 3D view, full height)
   studioctl discard --window ID                close an upload form without uploading (Escape, Discard)
   studioctl selftest ["Title"]               Noah's one-command check: plugin, thumbnail, fill the first
-                                             Ready item's form, read every field back, then close it
+                                             Ready item's form, read its fields back, then close it
                                              WITHOUT uploading. PASS/FAIL per line, RESULT at the end.
   studioctl run-all [--submit [--stop-at-confirm]] [--limit N]
                                              fill-item every Ready item in turn; one JSON line each
@@ -350,53 +350,87 @@ def batch_hair(conf, url, key, a):
 
 def selftest(conf, url, key, a):
     """One command for Noah's check: plugin, thumbnail, then fill the first Ready item's upload
-    form, read every field back, and close the form WITHOUT uploading. PASS/FAIL per line."""
+    form, read Asset Type, Title, Description and Creator back (Content Type counts as right when
+    the hair categories showed), and close the form WITHOUT uploading. PASS/FAIL per line, and
+    always a RESULT line at the end."""
     results = []
 
     def line(name, ok, detail=""):
         results.append(ok)
         print(f"{'PASS' if ok else 'FAIL'}  {name}" + (f"  ({detail})" if detail else ""))
         sys.stdout.flush()
+    try:
+        _selftest_body(url, key, a, line)
+    except (Refused, Failed, KeyError, ValueError, OSError) as e:
+        line("step refused or failed", False, str(e) or type(e).__name__)
+    ok = bool(results) and all(results)
+    print("RESULT: " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 2
+
+
+def _selftest_body(url, key, a, line):
     st = get_json(url, key, "/status")
     plug = st.get("plugin") or {}
-    line("plugin connected, one copy, current", plug.get("copies") == 1 and not plug.get("warning"),
-         f"version {', '.join(plug.get('versions') or ['none'])}" + (f"; {plug.get('warning')}" if plug.get("warning") else ""))
+    want_v = st.get("version")
+    vers = plug.get("versions") or []
+    current = want_v in (None, "", "dev") or "dev" in vers or vers == [want_v]
+    line("plugin connected, one copy, current", plug.get("copies") == 1 and not plug.get("warning") and current,
+         f"version {', '.join(vers or ['none'])}"
+         + ("" if current else f"; Studio Control is {want_v}: click Install / update Studio plugin, then restart Studio")
+         + (f"; {plug.get('warning')}" if plug.get("warning") else ""))
     items = get_json(url, key, "/items")["items"]
     todo = [it for it in items if it.get("id") and (it.get("status") or "").lower() == "ready"
             and not (it.get("uploaded") or it.get("done"))]
     if a.title:
-        todo = [it for it in items if a.title in (it.get("id"), it.get("title"))]
+        todo = [it for it in items if it.get("id") and a.title in (it.get("id"), it.get("title"))]
     if not todo:
-        line("a Ready item to test with", False, "none: make one first (batch-hair), or give its title")
-        print("RESULT: FAIL")
-        return 2
+        line("a Ready item to test with", False, "none: make one first (batch-hair), or give its title"
+             + (" (items need an id: turn on the plugin's AI helper mode)" if a.title else ""))
+        return
     it = todo[0]
     print(f"testing with {it.get('title')} ({it['id']}) - nothing gets uploaded")
-    info = post(url, key, "/thumb-info", {"title": it["id"]})
+    sys.stdout.flush()
+    try:
+        info = post(url, key, "/thumb-info", {"title": it["id"]})
+    except (Refused, Failed) as e:
+        info = {"message": str(e)}
     m = re.search(r"FOV 70: fills (\d+)%", str(info.get("message")))
     fill = int(m.group(1)) if m else None
     line("automatic thumbnail framed (70-95% at Roblox's FOV 70)", fill is not None and 70 <= fill <= 95,
          f"fills {fill}%" if fill is not None else str(info.get("message"))[:80])
     t0 = time.time()
-    r = post(url, key, "/fill-item", {"title": it["id"], "submit": False}, timeout=LONG_TIMEOUT)
+    try:
+        r = post(url, key, "/fill-item", {"title": it["id"], "submit": False}, timeout=LONG_TIMEOUT)
+    except (Refused, Failed) as e:
+        r = {"ok": False, "stage": "fill", "message": str(e)}
     line("fill-item opened and filled the upload form", bool(r.get("ok")),
          f"{round(time.time() - t0)} s" + ("" if r.get("ok") else f"; {r.get('message')}"))
     for fr in r.get("fields") or []:
-        line(f"  {fr['field']}", fr["ok"], f"wants \"{fr['want'][:40]}\", shows \"{fr['shows'][:40]}\"")
+        line(f"  {fr['field']}", fr["ok"], f"wants \"{fr['want'][:40]}\", shows \"{fr['shows'][:40]}\""
+             + (f"; {fr['note']}" if fr.get("note") else ""))
+    stage = r.get("stage")
+    if stage in ("item", "prep", "open"):
+        line("closed the form without uploading", True, "the form never opened")
+        return
+    if not (r.get("ok") or stage == "check"):
+        # fill stopped part-way: a list may still be open, and closing the window could press
+        # Escape on it. Leave it to Noah.
+        line("closed the form without uploading", False,
+             "fill stopped part-way (a list may be open): Noah, close the form by hand with its Cancel button")
+        return
     dialog = r.get("dialog")
     if dialog is None:
         wins = get_json(url, key, "/windows")["windows"]
         forms = [w for w in wins if any(k in (w.get("title") or "").lower() for k in ("asset configuration", "save to roblox"))]
         dialog = forms[0]["id"] if forms else None
-    if dialog is not None:
+    if dialog is None:
+        line("closed the form without uploading", False, "couldn't find the form window")
+        return
+    try:
         d = post(url, key, "/discard", {"window": dialog})
-        line("closed the form without uploading", bool(d.get("ok")), "" if d.get("ok") else str(d.get("message")))
-    else:
-        line("closed the form without uploading", r.get("stage") in ("open", "find", "select"),
-             "no form window was left open" if r.get("stage") in ("open", "find", "select") else "couldn't find the form window")
-    ok = all(results)
-    print("RESULT: " + ("PASS" if ok else "FAIL"))
-    return 0 if ok else 2
+    except (Refused, Failed) as e:
+        d = {"ok": False, "message": str(e)}
+    line("closed the form without uploading", bool(d.get("ok")), "" if d.get("ok") else str(d.get("message")))
 
 
 def run_all(conf, url, key, a):

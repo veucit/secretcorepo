@@ -279,6 +279,7 @@ function BotBridge:snapshot()
 		instance = self.instance,
 		ops = BotBridge.OPS,
 		easy = easyInfo(self),
+		learn = self.learnJob, -- the last learn_hairs run: { seq, state, done, total, message, data }
 	}
 end
 
@@ -561,8 +562,38 @@ function BotBridge:learnHairs(args): (boolean, string, any)
 			table.insert(ids, n)
 		end
 	end
-	local ok, msg, data = MarketLearn.learn(store, hairType, ids)
-	return ok, msg, if data then { data = data } else nil
+	if #ids == 0 then
+		return false, "Give catalog ids (numbers or catalog links).", nil
+	end
+	if #ids > MarketLearn.MAX_IDS then
+		return false, "At most " .. MarketLearn.MAX_IDS .. " ids at a time.", nil
+	end
+	if self.learnJob and self.learnJob.state == "running" then
+		return false, "Still measuring the last hairs: wait for them (studioctl learn waits by itself).", nil
+	end
+	-- measuring takes a second or two per hair: do it beside the sync loop (which keeps talking to
+	-- Studio Control), and report progress and the result in every sync (snapshot.learn)
+	self.learnSeq = (self.learnSeq or 0) + 1
+	local job = { seq = self.learnSeq, state = "running", done = 0, total = #ids, hair_type = hairType }
+	self.learnJob = job
+	local gen = self.gen
+	task.spawn(function()
+		local okRun, ok, msg, data = pcall(MarketLearn.learn, store, hairType, ids, function(n)
+			job.done = n
+		end, function()
+			return self.gen ~= gen
+		end)
+		if not okRun then
+			ok, msg, data = false, "The plugin hit an error: " .. tostring(ok), nil
+		end
+		job.state = if ok then "done" else "error"
+		job.message = tostring(msg)
+		job.data = data
+		if self.deps.onChange then
+			pcall(self.deps.onChange)
+		end
+	end)
+	return true, string.format("Measuring %d hair(s)…", #ids), { learnSeq = job.seq }
 end
 
 local function post(self, path: string, body): any
@@ -659,6 +690,7 @@ function BotBridge:tick(gen: number?): boolean
 			item = item,
 			picker_seq = if type(info) == "table" then info.pickerSeq else nil,
 			data = if type(info) == "table" then info.data else nil,
+			learn_seq = if type(info) == "table" then info.learnSeq else nil,
 		})
 	end
 	if changed and self.deps.onChange then

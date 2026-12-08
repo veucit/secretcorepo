@@ -1000,7 +1000,21 @@ class Controller:
             if not hair_type:
                 raise Refused("Say which hair type these hairs are (e.g. Wolfcut).", 400)
             args["ids"] = clean
-        res = self.bridge.command("learn_hairs", "", timeout=15 + 8 * len(clean), args=args)
+        res = self.bridge.command("learn_hairs", "", timeout=15, args=args)
+        seq = res.get("learn_seq")
+        if action == "learn" and res.get("ok") and seq is not None:
+            # the plugin measures beside its sync loop and reports in every sync: wait for it
+            end = time.monotonic() + 20 + 8 * len(clean)
+            while True:
+                job = self.bridge.learn or {}
+                if job.get("seq") == seq and job.get("state") in ("done", "error"):
+                    res = {"ok": job["state"] == "done", "message": job.get("message"), "data": job.get("data")}
+                    break
+                if time.monotonic() > end:
+                    res = {"ok": False, "message": f"Still measuring ({job.get('done', 0)} of {len(clean)} done). "
+                           "Run `studioctl learn --show` in a minute to see the result."}
+                    break
+                self.sleep(0.5)
         self.on_event(f"learn {action} {hair_type or ''} {len(clean)} id(s) -> {(res.get('message') or '').splitlines()[-1:]}")
         return {"ok": bool(res.get("ok")), "message": res.get("message"), "data": res.get("data")}
 

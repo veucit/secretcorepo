@@ -315,7 +315,7 @@ Tools (pinned in `rokit.toml`): Rojo 7.7.1, Lune 0.11.2, Selene 0.33.0.
 ./scripts/build.sh     # -> build/SecretCoUGCSetup.rbxmx and .rbxm
 ./scripts/test.sh      # selene lint + unit tests + end-to-end smoke test
 cd helper && python3 -m unittest discover -s tests -t .   # Windows helper logic (29 tests, any OS)
-cd studio-control && python3 -m unittest discover -s tests -t .   # Studio Control rules + HTTP + client (183 tests, any OS)
+cd studio-control && python3 -m unittest discover -s tests -t .   # Studio Control rules + HTTP + client (185 tests, any OS)
 ```
 
 - **Unit tests** (`tests/*.spec.luau`, 203 tests, including the PNG decoder checked against
@@ -326,7 +326,7 @@ cd studio-control && python3 -m unittest discover -s tests -t .   # Studio Contr
   the description writer, hair-type placement, clipping analysis, break-even math, ID parsing/CSV and the
   market parser**. They use a small TestEZ-compatible runner (`tests/TestEZLite.luau`)
   so they run under Lune without Studio.
-- **Smoke test** (`tests/smoke.luau`, 241 checks, including Easy mode: pick → Make everything →
+- **Smoke test** (`tests/smoke.luau`, 245 checks, including Easy mode: pick → Make everything →
   results → Fix everything → tweak/remember → preview → next item → helper list → FBX path → mode switch): loads the *built* `.rbxm`, runs every module against a
   mocked Studio API, and clicks through the whole workflow in the real UI. The steps are import, master,
   fit, preview, recolors, thumbnail, validate, select next, mark uploaded, export, presets, legacy mode,

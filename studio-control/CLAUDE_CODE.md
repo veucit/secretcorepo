@@ -107,7 +107,9 @@ Noah approved this. The ids are public catalog hairs Noah chose, or ones you sug
 okays first (say which and why). Up to 15 per call, all of one hair type (ShortMessy, Wolfcut,
 LongWavy, Pigtails, Bun). The plugin loads each with Roblox's InsertService WITHOUT putting it in
 the place (no undo step, nothing saved in the place), reads its size and where it sits on
-HairAttachment (and its thumbnail camera, for information), then destroys it. Only those numbers,
+HairAttachment (and its thumbnail camera, for information), then destroys it. A hair made for Normal/Slender proportions is converted to Classic units.
+It measures in the background (Studio Control stays connected; `learn` waits up to ~8 s per hair).
+Only those numbers,
 the id and the name are kept, in the plugin's settings on Noah's PC. Nothing is sent anywhere.
 Never reuse, copy or upload anything from another creator's item.
 

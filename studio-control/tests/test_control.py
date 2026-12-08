@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 
@@ -1791,8 +1792,11 @@ class LearnTests(unittest.TestCase):
         self.sent = []
         self.ops = ["learn_hairs"]
 
+        self.polls = 0
+
         class Bridge:
             easy = None
+            learn = None
 
             def connected(self):
                 return True
@@ -1802,18 +1806,45 @@ class LearnTests(unittest.TestCase):
 
             def command(self, op, title, timeout=8.0, wait=None, item=None, args=None):
                 test.sent.append((op, timeout, args))
+                if args.get("action") == "learn":
+                    self.learn = {"seq": 6, "state": "done", "message": "old run"}  # an earlier run's result
+                    return {"ok": True, "message": "Measuring…", "learn_seq": 7}
                 return {"ok": True, "message": "Wolfcut: 3 hair(s)", "data": {"used": True}}
-        self.c = Controller(FakeDriver(), {"min_seconds_between_actions": 0}, sleep=lambda s: None)
+
+        def sleep(s):  # the plugin finishes after a few syncs
+            self.polls += 1
+            if self.polls == 3:
+                self.c.bridge.learn = {"seq": 7, "state": "done", "done": 2, "total": 2,
+                                       "message": "Wolfcut: 3 hair(s)", "data": {"used": True}}
+        self.c = Controller(FakeDriver(), {"min_seconds_between_actions": 0}, sleep=sleep)
         self.c.bridge = Bridge()
 
     def test_ids_from_numbers_and_catalog_links_deduped(self):
         r = self.c.plugin_learn("learn", "Wolfcut", [123456, "https://www.roblox.com/catalog/7654321/Cute-Hair", "123456", True])
         self.assertTrue(r["ok"])
         self.assertEqual(r["data"], {"used": True})
+        self.assertEqual(r["message"], "Wolfcut: 3 hair(s)")  # this run's result, not the older one
+        self.assertEqual(self.polls, 3)
         op, timeout, args = self.sent[0]
         self.assertEqual(op, "learn_hairs")
         self.assertEqual(args, {"action": "learn", "hair_type": "Wolfcut", "ids": [123456, 7654321]})
-        self.assertGreaterEqual(timeout, 15 + 8 * 2)  # a second or two per hair
+
+    def test_learn_that_never_finishes_times_out_politely(self):
+        clock = [0.0]
+        old = time.monotonic
+        time.monotonic = lambda: clock[0]
+        self.c.sleep = lambda s: clock.__setitem__(0, clock[0] + 5)
+        try:
+            r = self.c.plugin_learn("learn", "Wolfcut", [123456])
+        finally:
+            time.monotonic = old
+        self.assertFalse(r["ok"])
+        self.assertIn("learn --show", r["message"])
+
+    def test_bridge_keeps_the_learn_progress(self):
+        b = bridge_mod.Bridge()
+        b.sync({"items": [], "ops": ["learn_hairs"], "instance": "x", "learn": {"seq": 1, "state": "running", "done": 1}})
+        self.assertEqual(b.learn["state"], "running")
 
     def test_refusals(self):
         for action, hair, ids in [("learn", "Wolfcut", []), ("learn", None, [123456]), ("learn", "Wolf cut!", [123456]),

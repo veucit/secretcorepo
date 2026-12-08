@@ -32,6 +32,7 @@ class Bridge:
         self._cancelled = set()
         self._cv = threading.Condition()
         self.easy = None  # the easy screen's hands-free run, as the plugin last reported it
+        self.learn = None  # the plugin's last learn_hairs run: {seq, state, done, total, message, data}
         self.copies = {}  # plugin copy -> {"at", "version", "ops"}: Studio may load two copies
 
 
@@ -75,6 +76,7 @@ class Bridge:
             if isinstance(items, list):
                 self.items = [i for i in items if isinstance(i, dict)][:500]
             self.easy = data.get("easy") if isinstance(data.get("easy"), dict) else None
+            self.learn = data.get("learn") if isinstance(data.get("learn"), dict) else None
             self.selected = data.get("selected")
             self.selected_id = data.get("selected_id")
             self.last_sync = self.clock()

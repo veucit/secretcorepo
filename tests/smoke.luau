@@ -499,6 +499,13 @@ local function catalogHair(id)
 		attach(h, "HairAttachment", Vector3.new(0, 0.45, -0.12))
 	elseif id == 1004 then -- a hat
 		attach(meshHandle(Vector3.new(1.6, 1, 1.6)), "HatAttachment", Vector3.new(0, -0.3, 0))
+	elseif id == 1007 then -- made for Normal proportions: smaller in studs than the same hair for Classic
+		local h = meshHandle(Vector3.new(1.87 * 0.6, 3.12 * 0.3, 1.2))
+		attach(h, "HairAttachment", Vector3.new(0, 0.4, 0))
+		local tag = Fake.new("StringValue")
+		tag.Name = "AvatarPartScaleType"
+		tag.Value = "ProportionsNormal"
+		tag.Parent = h
 	elseif id == 1006 then -- far too big for a hair
 		attach(meshHandle(Vector3.new(9, 1.6, 1.9)), "HairAttachment", Vector3.new(0, 0.5, 0))
 	else
@@ -1846,8 +1853,12 @@ bot.deps.presets = function()
 	return appInstance.presets
 end
 local recBefore = recordings
-local okL, learnMsg, learnInfo = bot:run({ op = "learn_hairs", args = { hair_type = "Wolfcut", ids = { 1001, 1002, 1003, 1004, 1005, 1006, 1001 } } })
-check(okL, "learn_hairs: " .. tostring(learnMsg))
+local okL, startMsg, startInfo = bot:run({ op = "learn_hairs", args = { hair_type = "Wolfcut", ids = { 1001, 1002, 1003, 1004, 1005, 1006, 1001 } } })
+check(okL and startInfo and startInfo.learnSeq == 1, "learn_hairs starts beside the sync loop: " .. tostring(startMsg))
+local job = bot:snapshot().learn
+check(job and job.seq == 1 and job.state == "done" and job.done == 6 and job.total == 6, "every sync reports the learn's progress and result")
+local learnMsg, learnInfo = job.message, { data = job.data }
+check(learnInfo.data ~= nil, "learn result: " .. tostring(learnMsg))
 local lres = learnInfo and learnInfo.data and learnInfo.data.results or {}
 check(#lres == 6, "one result per id (the repeated id once): " .. #lres)
 local byId = {}
@@ -1895,6 +1906,17 @@ for _, smp in (savedLearned and savedLearned.Wolfcut or {}) do
 	end
 end
 check(onlyNumbers, "only numbers, the id and the name are saved (no mesh or texture)")
+local MarketLearnM = requireModule(rootScript.Studio.MarketLearn)
+local normalHair = MarketLearnM.measureId(1007)
+check(normalHair and math.abs(normalHair.width - 1.8) < 1e-3 and math.abs(normalHair.sf - 1.87 / 3) < 1e-3, "a hair made for Normal proportions is measured in Classic units: " .. tostring(normalHair and normalHair.width))
+local stopped = MarketLearnM.learn({ get = function()
+	return {}
+end, set = function()
+	error("saved after a stop")
+end }, "Bun", { 1001 }, nil, function()
+	return true
+end)
+check(stopped == false, "a learn stopped by turning the helper off saves nothing")
 local okBadType = bot:run({ op = "learn_hairs", args = { hair_type = "Mohawk", ids = { 1001 } } })
 check(okBadType == false, "an unknown hair type is refused")
 local okNoIds = bot:run({ op = "learn_hairs", args = { hair_type = "Wolfcut", ids = {} } })

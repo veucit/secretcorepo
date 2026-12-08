@@ -16,6 +16,8 @@ local AssetService = game:GetService("AssetService")
 local Core = script.Parent.Parent.Core
 local Bounds = require(Core.Bounds)
 local Learned = require(Core.Learned)
+local Constants = require(Core.Constants)
+local HairTypes = require(Core.HairTypes)
 local ThumbnailMath = require(Core.ThumbnailMath)
 local Util = require(script.Parent.Util)
 
@@ -148,10 +150,19 @@ function MarketLearn.measureAccessory(acc: Accessory, id: number)
 	if not centre or not size then
 		return nil, whyBox
 	end
+	-- a hair made for Normal/Slender proportions is smaller in studs: bring it to Classic units
+	-- (the units of HairTypes), the same factor auto-fit multiplies by for those proportions
+	local scaleTag = handle:FindFirstChild("AvatarPartScaleType")
+	local scaleName = if scaleTag and scaleTag:IsA("StringValue") then scaleTag.Value else "Classic"
+	local hairBox = Constants.getBounds(scaleName, "Hair", "HairAttachment") or Constants.getBounds("Classic", "Hair", "HairAttachment")
+	local sf = if hairBox then HairTypes.scaleFactor(hairBox) else 1
+	if sf <= 0 then
+		sf = 1
+	end
 	local inv = att.CFrame:Inverse()
 	local points = {}
 	for _, c in Bounds.corners(Util.toTable(size)) do
-		table.insert(points, Util.toTable(inv * (centre + Util.toVector3(c))))
+		table.insert(points, Util.toTable((inv * (centre + Util.toVector3(c))) / sf))
 	end
 	local m = Learned.measure(Bounds.fromPoints(points))
 	local why = Learned.implausible(m)
@@ -161,6 +172,7 @@ function MarketLearn.measureAccessory(acc: Accessory, id: number)
 	local sample: any = m
 	sample.id = id
 	sample.name = string.sub(acc.Name, 1, 60)
+	sample.sf = math.floor(sf * 1000 + 0.5) / 1000 -- 1 = made for Classic
 	local okC, cam = pcall(cameraOf, acc, att :: Attachment, centre, size)
 	sample.camera = if okC then cam else nil
 	return sample, nil
@@ -190,20 +202,33 @@ end
 
 --[[
 	store = { get: () -> {[hairType]: {Sample}}, set: ({[hairType]: {Sample}}) -> () }
+	progress(n) is called after each id; stop() true = give up (nothing is saved).
 	Returns ok, a plain-text report, and data for Studio Control.
 ]]
-function MarketLearn.learn(store, hairType: string, ids: { number })
+function MarketLearn.learn(store, hairType: string, ids: { number }, progress: ((number) -> ())?, stop: (() -> boolean)?)
 	if #ids == 0 then
 		return false, "Give catalog ids (numbers or catalog links).", nil
 	end
 	if #ids > MarketLearn.MAX_IDS then
 		return false, "At most " .. MarketLearn.MAX_IDS .. " ids at a time.", nil
 	end
+	local measured = {}
+	for i, id in ids do
+		if stop and stop() then
+			return false, "Stopped (the AI helper was turned off): nothing was saved.", nil
+		end
+		local sample, why = MarketLearn.measureId(id)
+		table.insert(measured, { id = id, sample = sample, why = why })
+		if progress then
+			progress(i)
+		end
+	end
+	-- save once, at the end, re-reading the settings so nothing in between is lost
 	local all = store.get()
 	local list = all[hairType] or {}
 	local lines, results = {}, {}
-	for _, id in ids do
-		local sample, why = MarketLearn.measureId(id)
+	for _, mres in measured do
+		local id, sample, why = mres.id, mres.sample, mres.why
 		if sample then
 			list = Learned.add(list, sample)
 			table.insert(results, { id = id, ok = true, name = sample.name, width = sample.width, top_above = sample.topAbove, back = sample.back, camera = sample.camera })

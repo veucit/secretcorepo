@@ -95,6 +95,17 @@ When Noah gives you one hair mesh and several color textures (in his Downloads f
 - `thumb-info "Title"` shows what an item's thumbnail is made of, and how much of the picture
   the hair fills at FOV 70 (Roblox's) and a few others.
 
+## Noah's one-command check (selftest)
+
+```
+./studioctl.exe selftest
+```
+
+Checks the plugin (one copy, current), the first Ready item's automatic thumbnail (70-95% of
+the picture at Roblox's FOV 70), then fills its upload form, reads every field back (Content Type,
+Asset Type, Title, Description, Creator) and closes the form WITHOUT uploading. One PASS/FAIL
+line each and `RESULT: PASS|FAIL` at the end. Give it a title to test another item.
+
 ## When something unexpected happens
 
 First run `./studioctl.exe text`. It lists every label, field, error and button in the window,

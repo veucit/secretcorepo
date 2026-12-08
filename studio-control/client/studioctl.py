@@ -38,6 +38,9 @@ PC and answers in one line. Use `text` before `shot`; screenshots cost the most.
                                              (--shot: and take a screenshot; the thumbnail is the
                                              square in the middle of the 3D view, full height)
   studioctl discard --window ID                close an upload form without uploading (Escape, Discard)
+  studioctl selftest ["Title"]               Noah's one-command check: plugin, thumbnail, fill the first
+                                             Ready item's form, read every field back, then close it
+                                             WITHOUT uploading. PASS/FAIL per line, RESULT at the end.
   studioctl run-all [--submit [--stop-at-confirm]] [--limit N]
                                              fill-item every Ready item in turn; one JSON line each
                                              (with step times). Without --submit it waits for Noah
@@ -83,6 +86,7 @@ import base64
 import json
 import ntpath
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -324,13 +328,13 @@ def batch_hair(conf, url, key, a):
         if not r.get("ok"):
             return 2
     if a.textures:
-        conf["last_textures"] = a.textures
-        save_conf(conf)
         r = pick(url, key, None, a.textures, a.files)
         _line("textures_loaded", t0, ok=r.get("ok"), count=len(r.get("loaded") or []), files=r.get("loaded"),
               warning=r.get("warning"), error=r.get("error"))
         if not r.get("ok"):
             return 2
+        conf["last_textures"] = a.textures  # only a folder that worked
+        save_conf(conf)
     r = post(url, key, "/easy", {"op": "batch_start", "args": {"style": a.style, "hair_type": a.type,
                                                                "pause_fit": not a.no_pause_fit, "pause_thumb": a.pause_thumb,
                                                                "restart": bool(a.restart)}})
@@ -342,6 +346,57 @@ def batch_hair(conf, url, key, a):
     time.sleep(1)
     rc = follow_batch(url, key, t0, a.wait)
     return rc if rc else _then(conf, url, key, a)
+
+
+def selftest(conf, url, key, a):
+    """One command for Noah's check: plugin, thumbnail, then fill the first Ready item's upload
+    form, read every field back, and close the form WITHOUT uploading. PASS/FAIL per line."""
+    results = []
+
+    def line(name, ok, detail=""):
+        results.append(ok)
+        print(f"{'PASS' if ok else 'FAIL'}  {name}" + (f"  ({detail})" if detail else ""))
+        sys.stdout.flush()
+    st = get_json(url, key, "/status")
+    plug = st.get("plugin") or {}
+    line("plugin connected, one copy, current", plug.get("copies") == 1 and not plug.get("warning"),
+         f"version {', '.join(plug.get('versions') or ['none'])}" + (f"; {plug.get('warning')}" if plug.get("warning") else ""))
+    items = get_json(url, key, "/items")["items"]
+    todo = [it for it in items if it.get("id") and (it.get("status") or "").lower() == "ready"
+            and not (it.get("uploaded") or it.get("done"))]
+    if a.title:
+        todo = [it for it in items if a.title in (it.get("id"), it.get("title"))]
+    if not todo:
+        line("a Ready item to test with", False, "none: make one first (batch-hair), or give its title")
+        print("RESULT: FAIL")
+        return 2
+    it = todo[0]
+    print(f"testing with {it.get('title')} ({it['id']}) - nothing gets uploaded")
+    info = post(url, key, "/thumb-info", {"title": it["id"]})
+    m = re.search(r"FOV 70: fills (\d+)%", str(info.get("message")))
+    fill = int(m.group(1)) if m else None
+    line("automatic thumbnail framed (70-95% at Roblox's FOV 70)", fill is not None and 70 <= fill <= 95,
+         f"fills {fill}%" if fill is not None else str(info.get("message"))[:80])
+    t0 = time.time()
+    r = post(url, key, "/fill-item", {"title": it["id"], "submit": False}, timeout=LONG_TIMEOUT)
+    line("fill-item opened and filled the upload form", bool(r.get("ok")),
+         f"{round(time.time() - t0)} s" + ("" if r.get("ok") else f"; {r.get('message')}"))
+    for fr in r.get("fields") or []:
+        line(f"  {fr['field']}", fr["ok"], f"wants \"{fr['want'][:40]}\", shows \"{fr['shows'][:40]}\"")
+    dialog = r.get("dialog")
+    if dialog is None:
+        wins = get_json(url, key, "/windows")["windows"]
+        forms = [w for w in wins if any(k in (w.get("title") or "").lower() for k in ("asset configuration", "save to roblox"))]
+        dialog = forms[0]["id"] if forms else None
+    if dialog is not None:
+        d = post(url, key, "/discard", {"window": dialog})
+        line("closed the form without uploading", bool(d.get("ok")), "" if d.get("ok") else str(d.get("message")))
+    else:
+        line("closed the form without uploading", r.get("stage") in ("open", "find", "select"),
+             "no form window was left open" if r.get("stage") in ("open", "find", "select") else "couldn't find the form window")
+    ok = all(results)
+    print("RESULT: " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 2
 
 
 def run_all(conf, url, key, a):
@@ -496,6 +551,8 @@ def main(argv=None):
     p.add_argument("--max-width", type=int)
     p = sub.add_parser("discard")
     p.add_argument("--window", type=int, help="the upload window (fill-item's \"dialog\")")
+    p = sub.add_parser("selftest")
+    p.add_argument("title", nargs="?", help="item to test with (default: the first Ready item)")
     p = sub.add_parser("run-all")
     p.add_argument("--submit", action="store_true", help="Full Access only, within its budget: also pay and submit each one")
     p.add_argument("--stop-at-confirm", action="store_true", help="with --submit: stop at each 'Pay & Submit' question for Noah")
@@ -740,6 +797,8 @@ def main(argv=None):
             print("discarded: the upload window is closed" + (" (clicked Discard)" if r.get("clicked") else ""))
         elif a.cmd == "run-all":
             return run_all(conf, url, key, a)
+        elif a.cmd == "selftest":
+            return selftest(conf, url, key, a)
         elif a.cmd == "wait":
             body = {"texts": a.text, "ocr": a.ocr, "change": not a.no_change and not a.ocr, "timeout": a.timeout, "shot": a.shot}
             wid = a.window if a.window is not None else conf.get("window")

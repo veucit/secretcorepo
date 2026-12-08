@@ -941,14 +941,21 @@ class FillItemTests(unittest.TestCase):
 
     # --- Claude Code's 5th report: "Asset Configuration" is drawn by Studio; fill it off the screen
 
+    VISIBLE = 8  # rows the open list shows (the 1672x1100 upload window)
+
     def _asset_config(self):
         d = self.d
         d.control_windows = set()
         d.window_els = []
+        # Roblox's real lists (as read on Noah's PC); Secret Co is in the middle, after look-alikes
         cats = ["Body", "Head", "Shoes", "Avatar Animations", "Back Accessory", "Dress Skirt Accessory", "Eye Makeup",
-                "Face Accessory", "Face Makeup", "Front Accessory", "Hair", "Hat", "Neck Accessory"]
+                "Face Accessory", "Face Makeup", "Front Accessory", "Hair", "Hat", "Jacket Accessory", "Lip Makeup",
+                "Neck Accessory", "Pants Accessory", "Shirt Accessory", "Shorts Accessory", "Shoulder Accessory",
+                "Sweater Accessory", "T-Shirt Accessory", "Waist Accessory"]
         creators = ["Me", "Secret UGC Official", "Saturn Creation's", "Secret UGC Private Uploads", "Secret Enterprise",
-                    "Secret Corp", "Secret Co"]
+                    "Secret Corp", "Empirical UGC", "PDS | Private Development Studio", "Secret Co", "LIMTD.",
+                    "Train Wreck Studios", "VX Designs LLC"]
+        self.mouse = (0, 0)
         f = self.form = {"title": "Vx Test Hair (Original)", "desc": "", "content": "Development Item",
                          "cat": "Choose one", "creator": "Me", "open": None, "off": 0, "focus": None, "validated": False}
 
@@ -974,20 +981,29 @@ class FillItemTests(unittest.TestCase):
             if f["open"]:
                 opts = (cats if f["content"] == "Avatar Item" else ["Model", "Decal"]) if f["open"] == "cat" else creators
                 base = 412 if f["open"] == "cat" else 462
-                for i, o in enumerate(opts[f["off"]:f["off"] + 5]):
-                    out.append((o, (700, base + 22 * i, 820, base + 22 * i + 16)))
+                for i, o in enumerate(opts[f["off"]:f["off"] + self.VISIBLE]):
+                    rc = (700, base + 22 * i, 820, base + 22 * i + 16)
+                    mx, my = self.mouse
+                    if rc[0] <= mx <= rc[2] and rc[1] - 3 <= my <= rc[3] + 3:  # highlighted under the mouse
+                        o = {"Hair": "nau", "Secret Co": "Secret Ca"}.get(o, o.lower()[::-1])
+                    out.append((o, rc))
             return out
         d.ocr = lines
 
         def on_click(x, y, button):
+            self.mouse = (x, y)
             if (x, y) == (105, 140):
                 d.wins.append({"id": DIALOG, "title": "Asset Configuration", "rect": [500, 200, 1100, 800]})
                 return
             if self.on_form_click and self.on_form_click(x, y):
                 return
             if f["open"]:
-                for o, rc in lines([500, 200, 1100, 800]):
-                    if rc[1] >= 410 and (x, y) == ((rc[0] + rc[2]) // 2, (rc[1] + rc[3]) // 2):
+                # the real option under the mouse (whatever OCR makes of it)
+                opts = (cats if f["content"] == "Avatar Item" else ["Model", "Decal"]) if f["open"] == "cat" else creators
+                base = 412 if f["open"] == "cat" else 462
+                for i, o in enumerate(opts[f["off"]:f["off"] + self.VISIBLE]):
+                    rc = (700, base + 22 * i, 820, base + 22 * i + 16)
+                    if (x, y) == ((rc[0] + rc[2]) // 2, (rc[1] + rc[3]) // 2):
                         if f["open"] == "cat":
                             f["cat"], f["validated"] = o, (o == "Hair")
                         else:
@@ -1007,10 +1023,15 @@ class FillItemTests(unittest.TestCase):
         d.on_click = on_click
 
         def scroll(x, y, clicks):
+            self.mouse = (x, y)
             d.actions.append(("scroll", x, y, clicks))
             n = len(cats) if f["open"] == "cat" else len(creators)
-            f["off"] = max(0, min(n - 5, f["off"] - clicks))
+            f["off"] = max(0, min(n - self.VISIBLE, f["off"] - clicks * 3))  # Windows: 3 rows per wheel notch
         d.scroll = scroll
+
+        def move(x, y):
+            self.mouse = (x, y)
+        d.move = move
 
         def paste(text):
             d.actions.append(("paste", text))
@@ -1061,6 +1082,9 @@ class FillItemTests(unittest.TestCase):
         fee = [c for c in clicks(self.d) if c[2] >= 760]
         self.assertEqual(fee, [])  # never the Robux button (or Cancel)
         self.assertIn("click the Robux button yourself", r["message"])
+        self.assertNotIn(("key", "escape"), self.d.actions)
+        self.assertEqual([(x["field"], x["ok"]) for x in r["fields"]],
+                         [("Content Type", True), ("Asset Type", True), ("Title", True), ("Description", True), ("Creator", True)])
 
     def test_look_alike_groups_are_never_chosen(self):
         f = self._asset_config()
@@ -1725,10 +1749,17 @@ class DrawnDropdownTests(unittest.TestCase):
         self.assertFalse(self.fi._near("Hat", "Hair"))
         self.assertFalse(self.fi._near("nau", "Hair"))
         self.assertFalse(self.fi._near("Secret Corp", "Secret Co"))  # names: exact only
-        self.CREATORS = ["Me", "Secret Cq", "Other"]
+        # a one-word group name one letter off: only the recipe's "exact" flag stops it
+        self.CREATORS = ["Me", "SecretCq", "Other"]
+        self.assertTrue(self.fi._near("SecretCq", "SecretCo"))
         with self.assertRaises(self.fi.FillError):
-            self.fi._choose_screen(self.ctl, self.sc, {"choose": ["Creator"], "exact": True}, ["Secret Co"], lambda m: None)
+            self.fi._choose_screen(self.ctl, self.sc, {"choose": ["Creator"], "exact": True}, ["SecretCo"], lambda m: None)
         self.assertEqual(self.st["creator"], "Me")
+        creator = next(f for f in self.fi.DEFAULT_RECIPE["fields"] if "Creator" in f.get("choose", []))
+        self.assertTrue(creator["exact"])  # the shipped recipe keeps it
+        saved = {"fields": [{"choose": ["Creator"], "option": "{creator}"}]}  # an old saved recipe without it
+        ctl = type("C", (), {"fill_recipe": saved})()
+        self.assertTrue(self.fi._recipe(ctl)["fields"][0]["exact"])
 
     def test_not_found_closes_the_list_without_escape(self):
         with self.assertRaises(self.fi.FillError) as e:
@@ -1977,7 +2008,7 @@ class OcrToolTests(unittest.TestCase):
         self.assertIn(("click", 990, 770, "left", False), self.d.actions)
 
     def test_fee_read_with_a_robux_glyph(self):
-        for text in ("@80", "© 80", "O80", "R$ 1,000"):
+        for text in ("@80", "© 80", "◎ 80", "O80", "@8O", "80 Robux", "R$ 1,000"):
             self.d.ocr_pages = [[(text, (880, 760, 910, 780)), ("Cancel", (960, 760, 1020, 780))]]
             with self.assertRaises(Refused):
                 self.c.click_text(DIALOG, text)
@@ -2213,6 +2244,61 @@ class RunAllTests(unittest.TestCase):
             code = studioctl.batch_hair({}, "u", "k", a)
         events = [json.loads(x)["event"] for x in out.getvalue().splitlines() if x.startswith("{\"event")]
         return code, out.getvalue(), events
+
+    def test_selftest_passes_field_by_field_and_closes_the_form(self):
+        sent = []
+        old_post, old_get = studioctl.post, studioctl.get_json
+
+        def get_json(url, key, path):
+            if path == "/status":
+                return {"plugin": {"copies": 1, "versions": ["1.17"], "warning": None}}
+            if path == "/items":
+                return {"items": [{"id": "a1", "title": "Bob Hair (Black)", "status": "Ready"}]}
+            return old_get(url, key, path)
+
+        def post(url, key, path, body, timeout=30):
+            sent.append((path, body))
+            if path == "/thumb-info":
+                return {"ok": True, "message": "...Framing from this camera: FOV 70: fills 86%, centre off by (0.00, 0.05)"}
+            if path == "/fill-item":
+                return {"ok": True, "stage": "filled", "dialog": 7, "fields": [
+                    {"field": "Asset Type", "want": "Hair", "shows": "Hair", "ok": True},
+                    {"field": "Creator", "want": "Secret Co", "shows": "Secret Co", "ok": True}]}
+            if path == "/discard":
+                return {"ok": True, "closed": True}
+            return old_post(url, key, path, body, timeout)
+        studioctl.post, studioctl.get_json = post, get_json
+        self.addCleanup(setattr, studioctl, "get_json", old_get)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = studioctl.selftest({}, "u", "k", argparse.Namespace(title=None))
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("RESULT: PASS", out.getvalue())
+        self.assertEqual([p for p, _ in sent], ["/thumb-info", "/fill-item", "/discard"])
+        self.assertFalse(sent[1][1]["submit"])  # never uploads
+        self.assertEqual(sent[2][1], {"window": 7})
+
+    def test_selftest_reports_a_wrong_field(self):
+        old_get = studioctl.get_json
+
+        def get_json(url, key, path):
+            if path == "/status":
+                return {"plugin": {"copies": 1, "versions": ["1.17"], "warning": None}}
+            return {"items": [{"id": "a1", "title": "Bob Hair (Black)", "status": "Ready"}]}
+
+        def post(url, key, path, body, timeout=30):
+            if path == "/fill-item":
+                return {"ok": False, "stage": "check", "message": "Creator wrong", "dialog": 7, "fields": [
+                    {"field": "Creator", "want": "Secret Co", "shows": "Secret Corp", "ok": False}]}
+            return {"ok": True, "message": "FOV 70: fills 86%"}
+        studioctl.post, studioctl.get_json = post, get_json
+        self.addCleanup(setattr, studioctl, "get_json", old_get)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = studioctl.selftest({}, "u", "k", argparse.Namespace(title=None))
+        self.assertEqual(code, 2)
+        self.assertIn("FAIL    Creator", out.getvalue())
+        self.assertIn("RESULT: FAIL", out.getvalue())
 
     def test_batch_hair_waits_at_the_fit_then_hands_over(self):
         sent = self._fake_easy(["making", "awaiting_fit", "awaiting_fit", "fitting", "done"])

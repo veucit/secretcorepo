@@ -91,7 +91,11 @@ _FEE_RE = re.compile(r"^[^\w\s]{0,3}\s?(?:[OoQRr][^\w\s]{0,2}\s?)?(\d{1,3}(?:[,.
 
 def fee_number(text):
     """A bare Robux amount ("80", "R$ 80" read as "80", "1,000") - the upload fee button's only text."""
-    m = _FEE_RE.match((text or "").strip())
+    t = (text or "").strip()
+    t = re.sub(r"\s*(?:robux|r\$)\W{0,2}$", "", t, flags=re.I)  # "80 Robux"
+    t = re.sub(r"(?<=\d)[Oo]", "0", t)  # "8O": a zero read as the letter O
+    t = re.sub(r"(?<=\d)[lI|]", "1", t)
+    m = _FEE_RE.match(t)
     return int(re.sub(r"[,.]", "", m.group(1))) if m else None
 
 

@@ -71,9 +71,15 @@ class FillError(Exception):
         self.extra = extra
 
 
+EXACT_FIELDS = ("creator", "owner", "group", "publish as", "upload as")
+
+
 def _recipe(ctl):
     r = dict(DEFAULT_RECIPE)
     r.update(ctl.fill_recipe or {})
+    # who it's published as must match exactly (look-alike groups), whatever a saved recipe says
+    r["fields"] = [dict(f, exact=True) if any(_norm(n).lower() in EXACT_FIELDS for n in f.get("choose", [])) else f
+                   for f in r["fields"]]
     return r
 
 
@@ -766,6 +772,14 @@ def _fill_by_screen(ctl, r, dlg, item, note, at, submit, steps, stop_at_confirm=
     lines = sc.read()
     shown = [t for t, _ in lines]
     at("check")
+    fields = _read_back(sc, r, item, lines)
+    for fr in fields:
+        note(f"check {fr['field']}: {'OK' if fr['ok'] else 'NOT OK'} (wants \"{fr['want'][:40]}\", shows \"{fr['shows'][:40]}\")")
+    wrong = [fr for fr in fields if not fr["ok"]]
+    if wrong:
+        raise FillError("check", "After filling, the form doesn't show what it should for: "
+                        + ", ".join(fr["field"] for fr in wrong) + ". Noah: check those before uploading.",
+                        detail="read_back", fields=fields, dialog=dlg["id"])
     problems = [t for t in shown if any(k in t.lower() for k in r["error_text"]) and _ocr_key(t) not in baseline]
     if problems:
         raise FillError("check", "Roblox's upload window shows a problem.", detail="validation_failed", texts=problems[:10])
@@ -776,8 +790,50 @@ def _fill_by_screen(ctl, r, dlg, item, note, at, submit, steps, stop_at_confirm=
            "the title and description, then click the Robux button yourself.")
     note(msg)
     out = {"ok": True, "stage": "filled", "message": msg, "window": dlg["id"], "dialog": dlg["id"], "steps": steps,
-           "ocr": _ocr_lines(ctl, dlg)}
+           "ocr": _ocr_lines(ctl, dlg), "fields": fields}
     watch_upload(ctl, r, item, dlg["id"])
+    return out
+
+
+def _read_back(sc, r, item, lines):
+    """Read every field back off the finished form: [{field, want, shows, ok}]. Content Type is a
+    pair of round buttons OCR can't tell apart: it counts as right when the hair categories (which
+    only Avatar Item shows) were there, i.e. when the Asset Type check passed."""
+    out = []
+    for f in r["fields"]:
+        if "choose" in f and not f.get("radio"):
+            options = f["option"] if isinstance(f["option"], list) else [f["option"]]
+            wants = [w for w in (_fmt(o, item).strip() for o in options) if w]
+            lab = sc.label(lines, f["choose"])
+            if not lab:
+                if not f.get("optional"):
+                    out.append({"field": f["choose"][0], "want": wants[0] if wants else "", "shows": "(not on the form)", "ok": False})
+                continue
+            row = sc.row(lines, lab)
+            shows = row[0][0] if row else ""
+            loose = not f.get("exact")
+            ok = any(_is(shows, w) or (loose and _near(shows, w)) for w in wants)
+            out.append({"field": f["choose"][0], "want": wants[0] if wants else "", "shows": shows, "ok": ok})
+        elif "set" in f:
+            want = _fmt(f["value"], item)
+            if not want.strip():
+                continue
+            lab = sc.label(lines, f["set"])
+            row = sc.row(lines, lab) if lab else []
+            below = [] if not lab else sorted([(t, rc) for t, rc in lines if 0 < _cy(rc) - _cy(lab) <= 40
+                                               and rc[0] >= lab[0] - 4], key=lambda x: x[1][1])
+            shows = row[0][0] if row else (below[0][0] if below else "")
+            first = _ocr_key(want.strip().splitlines()[0])
+            got = _ocr_key(shows)
+            # a long text is cut off (or wrapped) in its box: what shows must be the start of it
+            ok = bool(got) and (got == first or (len(got) >= 8 and first.startswith(got[: max(8, len(got) - 3)])))
+            out.append({"field": f["set"][0], "want": want.strip().splitlines()[0], "shows": shows, "ok": ok})
+    cats = [x for x in out if x["field"] == r["fields"][1]["choose"][0]] if len(r["fields"]) > 1 and "choose" in r["fields"][1] else []
+    for f in r["fields"]:
+        if f.get("radio") and "choose" in f:
+            ok = bool(cats) and cats[0]["ok"]
+            out.insert(0, {"field": f["choose"][0], "want": _fmt(f["option"][0] if isinstance(f["option"], list) else f["option"], item),
+                           "shows": "(round buttons: right if the hair categories showed)", "ok": ok})
     return out
 
 

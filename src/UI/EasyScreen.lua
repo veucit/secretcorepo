@@ -738,6 +738,10 @@ function EasyScreen.build(app, page)
 		screen.renderResults()
 		if batch.pauseThumb then
 			local items = colorItems()
+			if items[1] then -- the 3D view is on the thumbnail camera before the pause is reported
+				Selection:Set({ items[1] })
+				Thumbnail.previewInViewport(items[1], thumbPreset())
+			end
 			setStage(
 				"awaiting_thumb",
 				"Check the thumbnail of "
@@ -745,8 +749,6 @@ function EasyScreen.build(app, page)
 					.. " (the square picture here and the 3D view show it). Tweak it with the buttons below (or studioctl thumb), then click Continue: every color gets the same thumbnail."
 			)
 			if items[1] then
-				Selection:Set({ items[1] })
-				Thumbnail.previewInViewport(items[1], thumbPreset())
 				showThumbBox(items[1], thumbPreset())
 			end
 			return

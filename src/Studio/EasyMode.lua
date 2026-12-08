@@ -216,6 +216,10 @@ function EasyMode.run(state: State, settings, deps: Deps): Report
 	for _, w in report.warnings do
 		table.insert(notes, w)
 	end
+	local fitInfo = report.autoFits[s.style]
+	if fitInfo and fitInfo.learned then
+		table.insert(notes, string.format("Fit starts from %d marketplace %s hairs you had measured.", fitInfo.learned, tostring(s.hairType)))
+	end
 
 	-- Clean every not-yet-uploaded color against Roblox's upload schema before checking.
 	for _, e in EasyMode.items(s.style) do

@@ -315,10 +315,10 @@ Tools (pinned in `rokit.toml`): Rojo 7.7.1, Lune 0.11.2, Selene 0.33.0.
 ./scripts/build.sh     # -> build/SecretCoUGCSetup.rbxmx and .rbxm
 ./scripts/test.sh      # selene lint + unit tests + end-to-end smoke test
 cd helper && python3 -m unittest discover -s tests -t .   # Windows helper logic (29 tests, any OS)
-cd studio-control && python3 -m unittest discover -s tests -t .   # Studio Control rules + HTTP + client (177 tests, any OS)
+cd studio-control && python3 -m unittest discover -s tests -t .   # Studio Control rules + HTTP + client (183 tests, any OS)
 ```
 
-- **Unit tests** (`tests/*.spec.luau`, 193 tests, including the PNG decoder checked against
+- **Unit tests** (`tests/*.spec.luau`, 203 tests, including the PNG decoder checked against
   Pillow, the OBJ parser, plain-English messages and the helper list): the pure modules in `src/Core`, which are bounds math,
   fitting, name templating and sanitizing, color list parsing, validation rules, checklist/export,
   presets, thumbnail camera math, **color difference (CIEDE2000 against Sharma et al.'s published test
@@ -326,7 +326,7 @@ cd studio-control && python3 -m unittest discover -s tests -t .   # Studio Contr
   the description writer, hair-type placement, clipping analysis, break-even math, ID parsing/CSV and the
   market parser**. They use a small TestEZ-compatible runner (`tests/TestEZLite.luau`)
   so they run under Lune without Studio.
-- **Smoke test** (`tests/smoke.luau`, 169 checks, including Easy mode: pick → Make everything →
+- **Smoke test** (`tests/smoke.luau`, 241 checks, including Easy mode: pick → Make everything →
   results → Fix everything → tweak/remember → preview → next item → helper list → FBX path → mode switch): loads the *built* `.rbxm`, runs every module against a
   mocked Studio API, and clicks through the whole workflow in the real UI. The steps are import, master,
   fit, preview, recolors, thumbnail, validate, select next, mark uploaded, export, presets, legacy mode,
@@ -374,6 +374,7 @@ Dec 2026. The pages used were `avatar/rigid-accessories/specifications.md`,
 | EditableMesh vertices | `CreateEditableMeshAsync`, `GetVertices`, `GetPosition` (multi-avatar clipping) | Documented; needs permission to the mesh ⚠️ |
 | Hotkey | `plugin:CreatePluginAction` (bind in Customize Shortcuts) | Documented ✅ |
 | HTTP | `HttpService:RequestAsync` (market panel only) | Plugins may make requests after the user allows the domain ✅. The ipguard.tech response format could not be checked (the site was unreachable from the build machine) ⚠️ |
+| Marketplace hairs (learn) | `InsertService:LoadAsset(id)` (falls back to `game:GetObjects`), `AssetService:CreateMeshPartAsync` for an old-style SpecialMesh's real size, `MeshPart.Size` | Documented: avatar accessories are "OpenUse", loadable from anywhere ✅. The copies are never parented and are destroyed after measuring; only numbers are saved. Off-sale/private items fail to load ⚠️; LoadAsset reports AccessoryType Unknown, so HairAttachment decides ✅ |
 | Plugin APIs | `plugin:CreateDockWidgetPluginGui`, `CreateToolbar`, `GetSetting`/`SetSetting`, `OpenScript`; `ChangeHistoryService:TryBeginRecording`; `Selection`; `Players:CreateHumanoidModelFromDescription`; `AssetService:CreateEditableMeshAsync`/`CreateEditableImageAsync`; `settings().Studio.Theme` | Standard plugin APIs. EditableMesh/EditableImage availability and permissions are ⚠️ |
 
 ### Please check these in Studio (I couldn't run Studio here)

@@ -13,6 +13,7 @@
 	      deselect       clear the selection (so fill-item can tell whether its click selected the item)
 	      prep           clean it for Roblox's upload check, check it, select it if Ready
 	      mark_uploaded  mark it uploaded (same as the Mark uploaded button)
+	      learn_hairs    measure public Marketplace hairs by catalog id (numbers only; see MarketLearn)
 	      open_save      select it and open Studio's own Save to Roblox window for it
 	                     (plugin:SaveSelectedToRoblox - the same window as Explorer > Save to Roblox;
 	                     nothing is filled in or submitted by the plugin)
@@ -37,6 +38,8 @@ local Inspector = require(script.Parent.Inspector)
 local Thumbnail = require(script.Parent.Thumbnail)
 local HairTypes = require(Root.Core.HairTypes)
 local ThumbnailMath = require(Root.Core.ThumbnailMath)
+local Learned = require(Root.Core.Learned)
+local MarketLearn = require(script.Parent.MarketLearn)
 
 local BotBridge = {}
 BotBridge.__index = BotBridge
@@ -52,6 +55,7 @@ export type Deps = {
 	http: any?, -- HttpService (tests pass a fake)
 	plugin: any?, -- the plugin object (open_save uses plugin:SaveSelectedToRoblox)
 	easy: (() -> any)?, -- the easy screen (hands-free run: pickers, Make everything, Continue)
+	presets: (() -> any)?, -- the PresetStore (learn_hairs saves its numbers there)
 }
 
 function BotBridge.new(deps: Deps)
@@ -205,6 +209,7 @@ BotBridge.OPS = {
 	"batch_start",
 	"batch_status",
 	"continue",
+	"learn_hairs",
 }
 -- handled by the easy screen's hands-free run (no item needed)
 local EASY_OPS = { pick_mesh = true, pick_textures = true, batch_start = true, batch_status = true, continue = true }
@@ -288,6 +293,9 @@ function BotBridge:run(cmd): (boolean, string, any)
 	if cmd.op == "deselect" then -- needs no item
 		Selection:Set({})
 		return true, "nothing selected", nil
+	end
+	if cmd.op == "learn_hairs" then -- needs no item
+		return self:learnHairs(type(cmd.args) == "table" and cmd.args or {})
 	end
 	if EASY_OPS[cmd.op] then
 		local easy = self.deps.easy and self.deps.easy()
@@ -483,6 +491,80 @@ function BotBridge:run(cmd): (boolean, string, any)
 	return false, "Unknown command " .. tostring(cmd.op), nil
 end
 
+--[[
+	learn_hairs: measure public Marketplace hairs (MarketLearn), or show / forget what was learned.
+	args: { action = "learn" | "show" | "reset", hair_type = "Wolfcut", ids = { 123, ... } }
+	Never touches the place: the hairs are loaded unparented and destroyed after measuring.
+]]
+function BotBridge:learnHairs(args): (boolean, string, any)
+	local presets = self.deps.presets and self.deps.presets()
+	if not presets then
+		return false, "This copy of the plugin can't save learned numbers.", nil
+	end
+	local action = if type(args.action) == "string" then args.action else "learn"
+	local hairType = args.hair_type
+	if hairType ~= nil and (type(hairType) ~= "string" or not HairTypes.get(hairType) or hairType == "None") then
+		local keys = {}
+		for _, p in HairTypes.Presets do
+			if p.key ~= "None" then
+				table.insert(keys, p.key)
+			end
+		end
+		return false, "Unknown hair type " .. tostring(hairType) .. ". Use one of: " .. table.concat(keys, ", ") .. ".", nil
+	end
+	local store = {
+		get = function()
+			return presets:getLearned()
+		end,
+		set = function(all)
+			presets:setLearned(all)
+		end,
+	}
+	if action == "show" then
+		local all = store.get()
+		local lines, data = {}, {}
+		for _, p in HairTypes.Presets do
+			if p.key ~= "None" and (hairType == nil or hairType == p.key) then
+				local prof = Learned.aggregate(all[p.key] or {})
+				table.insert(lines, MarketLearn.describe(p.key, prof))
+				local ids = {}
+				for _, smp in all[p.key] or {} do
+					table.insert(ids, { id = smp.id, name = smp.name, width = smp.width, top_above = smp.topAbove, back = smp.back, camera = smp.camera })
+				end
+				data[p.key] = { profile = MarketLearn.export(prof), samples = ids, builtin = { width = p.width, top_above = p.topAbove, back = p.back } }
+			end
+		end
+		return true, table.concat(lines, "\n"), { data = data }
+	elseif action == "reset" then
+		local all = store.get()
+		if hairType then
+			all[hairType] = nil
+		else
+			all = {}
+		end
+		store.set(all)
+		return true, "Forgot the marketplace numbers for " .. (hairType or "every hair type") .. ": auto-fit uses the built-in numbers.", nil
+	elseif action ~= "learn" then
+		return false, "Unknown action " .. tostring(action) .. " (learn, show or reset).", nil
+	end
+	if not hairType then
+		return false, "Say which hair type these hairs are (e.g. Wolfcut).", nil
+	end
+	local info = easyInfo(self)
+	if info and (info.stage == "making" or info.stage == "fitting") then
+		return false, "The hands-free run is " .. info.stage .. ": learn when it's done or paused.", nil
+	end
+	local ids = {}
+	for _, v in (if type(args.ids) == "table" then args.ids else {}) do
+		local n = tonumber(v)
+		if n and n > 0 and n == math.floor(n) and not table.find(ids, n) then
+			table.insert(ids, n)
+		end
+	end
+	local ok, msg, data = MarketLearn.learn(store, hairType, ids)
+	return ok, msg, if data then { data = data } else nil
+end
+
 local function post(self, path: string, body): any
 	local okE, encoded = pcall(function()
 		return self.http:JSONEncode(body)
@@ -576,6 +658,7 @@ function BotBridge:tick(gen: number?): boolean
 			message = tostring(message),
 			item = item,
 			picker_seq = if type(info) == "table" then info.pickerSeq else nil,
+			data = if type(info) == "table" then info.data else nil,
 		})
 	end
 	if changed and self.deps.onChange then

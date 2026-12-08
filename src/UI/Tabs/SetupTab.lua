@@ -225,7 +225,14 @@ function SetupTab.build(app, page)
 			return
 		end
 		app.lastAutoFit = last
-		app:status("Auto-fitted as " .. s.hairType .. (if tweak then " + your remembered tweak" else "") .. ", snapped inside bounds", "pass")
+		app:status(
+			"Auto-fitted as "
+				.. s.hairType
+				.. (if last.learned then " (from " .. last.learned .. " marketplace hairs)" else "")
+				.. (if tweak then " + your remembered tweak" else "")
+				.. ", snapped inside bounds",
+			"pass"
+		)
 		tab.refresh()
 	end, { primary = true })
 	C.button(autoRow, "Remember my tweak", function()

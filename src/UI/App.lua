@@ -12,6 +12,7 @@ local Constants = require(Root.Core.Constants)
 local PresetStore = require(Root.Studio.PresetStore)
 local Store = require(Root.Studio.Store)
 local BotBridge = require(Root.Studio.BotBridge)
+local AutoFit = require(Root.Studio.AutoFit)
 local Theme = require(script.Parent.Theme)
 local C = require(script.Parent.Components)
 
@@ -46,8 +47,14 @@ function App.new(plugin: Plugin, widget: DockWidgetPluginGui)
 		return plugin:GetSetting(MODE_KEY)
 	end)
 	self.mode = if okMode and mode == "Advanced" then "Advanced" else "Easy"
+	AutoFit.learnedFor = function(hairType)
+		return self.presets:learnedProfile(hairType)
+	end
 	self.bot = BotBridge.new({
 		plugin = plugin,
+		presets = function()
+			return self.presets
+		end,
 		easy = function()
 			return self.easy
 		end,

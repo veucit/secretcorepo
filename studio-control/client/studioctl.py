@@ -37,6 +37,14 @@ PC and answers in one line. Use `text` before `shot`; screenshots cost the most.
   studioctl thumb-view "Title" [--shot]      point Studio's 3D view through its thumbnail camera
                                              (--shot: and take a screenshot; the thumbnail is the
                                              square in the middle of the 3D view, full height)
+  studioctl learn --type Wolfcut ID [ID ...]  measure public Marketplace hairs of that type (ids or
+                                             catalog links, at most 15 at a time). The plugin loads
+                                             each with Roblox's InsertService (never into the place),
+                                             keeps only its size/position numbers, and destroys it.
+                                             From 3 hairs of a type on, auto-fit starts from their
+                                             medians (a remembered tweak still applies on top).
+  studioctl learn --show [--type T] [--json]  what was learned per type (and the built-in numbers)
+  studioctl learn --reset [--type T]          forget the learned numbers (all types, or one)
   studioctl discard --window ID                close an upload form without uploading (Escape, Discard)
   studioctl selftest ["Title"]               Noah's one-command check: plugin, thumbnail, fill the first
                                              Ready item's form, read its fields back, then close it
@@ -433,6 +441,28 @@ def _selftest_body(url, key, a, line):
     line("closed the form without uploading", bool(d.get("ok")), "" if d.get("ok") else str(d.get("message")))
 
 
+def learn(url, key, a):
+    """studioctl learn: measure Marketplace hairs, or show / forget what was learned."""
+    action = "show" if a.show else "reset" if a.reset else "learn"
+    if action == "learn" and not (a.ids and a.hair_type):
+        print("Give the hair type and catalog ids: studioctl learn --type Wolfcut 123456 234567 345678")
+        return 1
+    if action != "learn" and a.ids:
+        print("--show and --reset take no ids.")
+        return 1
+    body = {"action": action}
+    if a.hair_type:
+        body["hair_type"] = a.hair_type
+    if action == "learn":
+        body["ids"] = a.ids
+    r = post(url, key, "/learn", body, timeout=30 + 10 * max(1, len(a.ids)))
+    if a.json:
+        print(json.dumps({"ok": r.get("ok"), "message": r.get("message"), "data": r.get("data")}, ensure_ascii=False, indent=1))
+    else:
+        print(("" if r.get("ok") else "NOT DONE: ") + str(r.get("message")))
+    return 0 if r.get("ok") else 2
+
+
 def run_all(conf, url, key, a):
     """fill-item for every Ready item, one after the other. Prints one JSON line per item (with
     each step's time in seconds) and stops at the first problem."""
@@ -568,6 +598,13 @@ def main(argv=None):
     sub.add_parser("continue")
     p = sub.add_parser("thumb-info")
     p.add_argument("title", help="item title or id")
+    p = sub.add_parser("learn")
+    p.add_argument("ids", nargs="*", help="catalog ids or catalog links")
+    p.add_argument("--type", dest="hair_type", help="hair type, e.g. Wolfcut")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--show", action="store_true", help="show what was learned")
+    g.add_argument("--reset", action="store_true", help="forget what was learned")
+    p.add_argument("--json", action="store_true", help="print the numbers as JSON")
     p = sub.add_parser("thumb")
     p.add_argument("title", help="item title or id")
     p.add_argument("--zoom", type=float, help="distance multiplier (0.8 = 20%% closer)")
@@ -820,6 +857,8 @@ def main(argv=None):
                         return 2
                     wid = max(main, key=lambda w: (w["rect"][2] - w["rect"][0]) * (w["rect"][3] - w["rect"][1]))["id"]
                 print(take_shot(conf, url, key, wid, a.max_width, False))
+        elif a.cmd == "learn":
+            return learn(url, key, a)
         elif a.cmd == "thumb-info":
             r = post(url, key, "/thumb-info", {"title": a.title})
             print(r["message"])

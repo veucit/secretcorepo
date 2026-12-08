@@ -58,6 +58,11 @@ class Bridge:
                     "\"Install / update Studio plugin\" in Studio Control, then restart Studio.")
         return {"copies": len(live), "versions": versions, "warning": warn}
 
+    def supports(self, op):
+        """Does the plugin copy talking to us know this command? (an older copy doesn't)"""
+        with self._cv:
+            return any(op in (v["ops"] or []) for v in self._live_copies().values())
+
     def sync(self, data):
         with self._cv:
             ops = data.get("ops") if isinstance(data.get("ops"), list) else None

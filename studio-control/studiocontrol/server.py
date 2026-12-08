@@ -14,6 +14,8 @@ for it, on purpose.
   POST /pick {"kind": "mesh"|"textures", "folder": "...", "files": [...], "all": false}   load files through Studio's picker
   POST /easy {"op": "batch_start"|"batch_status"|"continue", "args": {...}}   the plugin's hands-free run
   POST /thumb-info {"title": "..."}   what an item's thumbnail looks like inside
+  POST /learn {"action": "learn"|"show"|"reset", "hair_type": "Wolfcut", "ids": [123, ...]}
+                  measure public Marketplace hairs (numbers only) so auto-fit starts from them
   POST /thumb     {"title": "...", "zoom": 0.8, "distance": 1.9, "orbit": 15, "pitch": -5, "reset": false, "view_only": false}
                   move an item's thumbnail camera (or only show it in the 3D view)
   POST /discard {"window": DIALOG}   close an upload form without uploading (Escape, then Discard)
@@ -53,6 +55,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -962,6 +965,45 @@ class Controller:
         self.on_event(f"hands-free run: {op} -> {res.get('message')}")
         return {"ok": bool(res.get("ok")), "message": res.get("message"), "easy": self.bridge.easy}
 
+    LEARN_MAX_IDS = 15
+
+    def plugin_learn(self, action="learn", hair_type=None, ids=None):
+        """Have the plugin measure public Marketplace hairs by catalog id (it loads each one with
+        Roblox's InsertService, never into the place, reads its size and position, and destroys
+        it; only the numbers are kept), or show / forget what it learned."""
+        if not (self.bridge and self.bridge.connected()):
+            raise Refused("The plugin's AI helper mode isn't on.")
+        if not self.bridge.supports("learn_hairs"):
+            raise Refused("The Studio plugin is too old for learn. Noah: click \"Install / update Studio plugin\", "
+                          "then restart Studio.")
+        action = action or "learn"
+        if action not in ("learn", "show", "reset"):
+            raise Refused("action must be learn, show or reset.", 400)
+        args = {"action": action}
+        if hair_type is not None:
+            if not isinstance(hair_type, str) or not re.fullmatch(r"[A-Za-z]{1,40}", hair_type):
+                raise Refused("hair_type must be a hair type name like Wolfcut.", 400)
+            args["hair_type"] = hair_type
+        clean = []
+        if action == "learn":
+            raw = ids if isinstance(ids, list) else [ids] if ids is not None else []
+            for v in raw:
+                found = [v] if isinstance(v, int) and not isinstance(v, bool) else re.findall(r"\d{5,16}", str(v))
+                for n in found:
+                    n = int(n)
+                    if n > 0 and n not in clean:
+                        clean.append(n)
+            if not clean:
+                raise Refused("Give catalog ids (numbers or catalog links).", 400)
+            if len(clean) > self.LEARN_MAX_IDS:
+                raise Refused(f"At most {self.LEARN_MAX_IDS} ids at a time.", 400)
+            if not hair_type:
+                raise Refused("Say which hair type these hairs are (e.g. Wolfcut).", 400)
+            args["ids"] = clean
+        res = self.bridge.command("learn_hairs", "", timeout=15 + 8 * len(clean), args=args)
+        self.on_event(f"learn {action} {hair_type or ''} {len(clean)} id(s) -> {(res.get('message') or '').splitlines()[-1:]}")
+        return {"ok": bool(res.get("ok")), "message": res.get("message"), "data": res.get("data")}
+
     def plugin_inspect_thumb(self, title):
         if not (self.bridge and self.bridge.connected()):
             raise Refused("The plugin's AI helper mode isn't on.")
@@ -1349,6 +1391,8 @@ def make_handler(controller, token, view_key=None):
                     self._send(200, controller.pick_files(b.get("kind"), b.get("folder"), b.get("files"), b.get("all", False)))
                 elif path == "/easy":
                     self._send(200, controller.easy_op(b.get("op"), b.get("args")))
+                elif path == "/learn":
+                    self._send(200, controller.plugin_learn(b.get("action"), b.get("hair_type"), b.get("ids")))
                 elif path == "/thumb-info":
                     self._send(200, controller.plugin_inspect_thumb(b.get("title")))
                 elif path == "/thumb":

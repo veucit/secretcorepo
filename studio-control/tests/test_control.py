@@ -1783,6 +1783,87 @@ class DrawnDropdownTests(unittest.TestCase):
         self.assertEqual(self.st["clicks"], [])  # never the form's own Cancel
 
 
+class LearnTests(unittest.TestCase):
+    """studioctl learn: ids and hair types are checked before the plugin sees them."""
+
+    def setUp(self):
+        test = self
+        self.sent = []
+        self.ops = ["learn_hairs"]
+
+        class Bridge:
+            easy = None
+
+            def connected(self):
+                return True
+
+            def supports(self, op):
+                return op in test.ops
+
+            def command(self, op, title, timeout=8.0, wait=None, item=None, args=None):
+                test.sent.append((op, timeout, args))
+                return {"ok": True, "message": "Wolfcut: 3 hair(s)", "data": {"used": True}}
+        self.c = Controller(FakeDriver(), {"min_seconds_between_actions": 0}, sleep=lambda s: None)
+        self.c.bridge = Bridge()
+
+    def test_ids_from_numbers_and_catalog_links_deduped(self):
+        r = self.c.plugin_learn("learn", "Wolfcut", [123456, "https://www.roblox.com/catalog/7654321/Cute-Hair", "123456", True])
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["data"], {"used": True})
+        op, timeout, args = self.sent[0]
+        self.assertEqual(op, "learn_hairs")
+        self.assertEqual(args, {"action": "learn", "hair_type": "Wolfcut", "ids": [123456, 7654321]})
+        self.assertGreaterEqual(timeout, 15 + 8 * 2)  # a second or two per hair
+
+    def test_refusals(self):
+        for action, hair, ids in [("learn", "Wolfcut", []), ("learn", None, [123456]), ("learn", "Wolf cut!", [123456]),
+                                  ("learn", "Wolfcut", list(range(100000, 100016))), ("delete", None, None)]:
+            with self.assertRaises(Refused):
+                self.c.plugin_learn(action, hair, ids)
+        self.assertEqual(self.sent, [])
+
+    def test_show_and_reset_send_no_ids(self):
+        self.c.plugin_learn("show", None, [123456])
+        self.c.plugin_learn("reset", "Bun", None)
+        self.assertEqual([a for _, _, a in self.sent], [{"action": "show"}, {"action": "reset", "hair_type": "Bun"}])
+
+    def test_old_plugin_is_told_to_update(self):
+        self.ops = []
+        with self.assertRaises(Refused) as cm:
+            self.c.plugin_learn("show")
+        self.assertIn("Install / update Studio plugin", str(cm.exception))
+
+    def test_bridge_knows_what_the_plugin_supports(self):
+        b = bridge_mod.Bridge()
+        self.assertFalse(b.supports("learn_hairs"))
+        b.sync({"items": [], "ops": ["select", "learn_hairs"], "instance": "x", "plugin_version": "1.18"})
+        self.assertTrue(b.supports("learn_hairs"))
+        self.assertFalse(b.supports("fly"))
+
+    def test_client_learn_and_show(self):
+        calls = []
+        old = studioctl.post
+
+        def post(url, key, path, body, timeout=30):
+            calls.append((path, body))
+            return {"ok": True, "message": "Wolfcut: 3 hair(s)", "data": {"Wolfcut": {}}}
+        studioctl.post = post
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(studioctl.learn("u", "k", argparse.Namespace(ids=["123456", "234567"], hair_type="Wolfcut",
+                                                                              show=False, reset=False, json=False)), 0)
+                self.assertEqual(studioctl.learn("u", "k", argparse.Namespace(ids=[], hair_type=None, show=True,
+                                                                              reset=False, json=True)), 0)
+                self.assertEqual(studioctl.learn("u", "k", argparse.Namespace(ids=["123456"], hair_type=None, show=False,
+                                                                              reset=False, json=False)), 1)
+        finally:
+            studioctl.post = old
+        self.assertEqual(calls, [("/learn", {"action": "learn", "hair_type": "Wolfcut", "ids": ["123456", "234567"]}),
+                                 ("/learn", {"action": "show"})])
+        self.assertIn('"Wolfcut"', out.getvalue())
+
+
 class ThumbCameraTests(unittest.TestCase):
     """studioctl thumb / thumb-view: numbers are checked and clamped before the plugin sees them."""
 

@@ -111,6 +111,7 @@ local DEFAULTS = {
 			MeshId = "",
 			TextureId = "",
 			MeshType = Enum.MeshType.Head,
+			Offset = Vector3.new(0, 0, 0),
 		}
 	end,
 	Accessory = function()
@@ -449,6 +450,72 @@ local function makeTexture(id: string)
 	end
 	return { buffer = b, w = w, h = h }
 end
+-- Marketplace hairs MarketLearn may load (InsertService); every loaded copy is tracked
+local catalogMeshSizes = { ["7003"] = Vector3.new(16, 15, 17) }
+local catalogLoaded = {}
+local catalogParts = {}
+local function catalogHair(id)
+	local model = Fake.new("Model")
+	local acc = Fake.new("Accessory")
+	acc.Name = "Catalog hair " .. id
+	acc.Parent = model
+	local function meshHandle(size)
+		local h = Fake.new("MeshPart")
+		h.Name = "Handle"
+		h.Size = size
+		h.MeshId = "rbxassetid://9" .. id
+		h.Parent = acc
+		return h
+	end
+	local function attach(h, name, pos)
+		local a = Fake.new("Attachment")
+		a.Name = name
+		a.CFrame = CFrame.new(pos)
+		a.Parent = h
+	end
+	if id == 1001 then
+		attach(meshHandle(Vector3.new(1.8, 1.6, 1.9)), "HairAttachment", Vector3.new(0, 0.5, -0.1))
+	elseif id == 1002 then
+		local h = meshHandle(Vector3.new(1.7, 1.5, 1.8))
+		attach(h, "HairAttachment", Vector3.new(0, 0.42, -0.15))
+		local cfg = Fake.new("Configuration")
+		cfg.Name = "ThumbnailConfiguration"
+		cfg.Parent = acc
+		local v = Fake.new("CFrameValue")
+		v.Name = "ThumbnailCameraValue"
+		v.Value = CFrame.lookAt(Vector3.new(0.8, 0.5, -2.2), Vector3.new(0, 0, 0))
+		v.Parent = cfg
+	elseif id == 1003 then -- old-style Part + SpecialMesh: the Part's size says nothing
+		local h = Fake.new("Part")
+		h.Name = "Handle"
+		h.Size = Vector3.new(1, 1, 1)
+		h.Parent = acc
+		local m = Fake.new("SpecialMesh")
+		m.MeshType = Enum.MeshType.FileMesh
+		m.MeshId = "rbxassetid://7003"
+		m.Scale = Vector3.new(0.1, 0.1, 0.1)
+		m.Offset = Vector3.new(0, 0.05, 0)
+		m.Parent = h
+		attach(h, "HairAttachment", Vector3.new(0, 0.45, -0.12))
+	elseif id == 1004 then -- a hat
+		attach(meshHandle(Vector3.new(1.6, 1, 1.6)), "HatAttachment", Vector3.new(0, -0.3, 0))
+	elseif id == 1006 then -- far too big for a hair
+		attach(meshHandle(Vector3.new(9, 1.6, 1.9)), "HairAttachment", Vector3.new(0, 0.5, 0))
+	else
+		error("asset is not loadable")
+	end
+	for _, d in Methods.GetDescendants(model) do
+		table.insert(catalogParts, d)
+	end
+	table.insert(catalogLoaded, model)
+	return model
+end
+local InsertService = {
+	LoadAsset = function(_, id)
+		return catalogHair(id)
+	end,
+}
+
 local AssetService = {
 	CreateEditableMeshAsync = function(_, _content)
 		assetReads.mesh += 1
@@ -530,6 +597,13 @@ local AssetService = {
 	end,
 	CreateMeshPartAsync = function(_, content)
 		local id = string.match(content.Uri, "(%d+)$")
+		if catalogMeshSizes[id] then -- a Marketplace hair's mesh (MarketLearn reads its size)
+			local mp = Fake.new("MeshPart")
+			mp.MeshSize = catalogMeshSizes[id]
+			mp.Size = catalogMeshSizes[id]
+			table.insert(catalogLoaded, mp)
+			return mp
+		end
 		assert(id and meshUploads[id], "MeshPart made from an uploaded mesh")
 		local mp = Fake.new("MeshPart")
 		mp.MeshId = content.Uri
@@ -580,6 +654,7 @@ rawset(game, "__services", {
 	ChangeHistoryService = ChangeHistoryService,
 	Players = Players,
 	AssetService = AssetService,
+	InsertService = InsertService,
 	StudioService = {
 		GetUserId = function()
 			return 4242
@@ -1765,6 +1840,84 @@ appInstance.easy.state.mesh = nil
 local okNoMesh, noMeshMsg = bot:run({ op = "batch_start", args = { style = "Bob", pause_fit = false } })
 check(okNoMesh and string.find(noMeshMsg, "existing Bob master", 1, true) ~= nil, "no mesh: uses the existing master hair: " .. tostring(noMeshMsg))
 check(bot:snapshot().easy.stage == "done", "...and the run finishes: " .. bot:snapshot().easy.message)
+
+-- learn from Marketplace hairs: load by id, measure, destroy; only numbers are kept
+bot.deps.presets = function()
+	return appInstance.presets
+end
+local recBefore = recordings
+local okL, learnMsg, learnInfo = bot:run({ op = "learn_hairs", args = { hair_type = "Wolfcut", ids = { 1001, 1002, 1003, 1004, 1005, 1006, 1001 } } })
+check(okL, "learn_hairs: " .. tostring(learnMsg))
+local lres = learnInfo and learnInfo.data and learnInfo.data.results or {}
+check(#lres == 6, "one result per id (the repeated id once): " .. #lres)
+local byId = {}
+for _, r in lres do
+	byId[r.id] = r
+end
+check(byId[1001] and byId[1001].ok and math.abs(byId[1001].width - 1.8) < 1e-6 and math.abs(byId[1001].top_above - 0.3) < 1e-6 and math.abs(byId[1001].back - 0.1) < 1e-6, "a MeshPart hair is measured in attachment space")
+check(byId[1003] and byId[1003].ok and math.abs(byId[1003].width - 1.6) < 1e-6 and math.abs(byId[1003].top_above - (0.75 + 0.05 - 0.45)) < 1e-6, "an old-style SpecialMesh hair is measured from its mesh size x Scale + Offset, not the Part")
+check(byId[1002] and byId[1002].camera and byId[1002].camera.fill > 0.3 and byId[1002].camera.fill < 1, "its own thumbnail camera is read: " .. tostring(byId[1002] and byId[1002].camera and byId[1002].camera.fill))
+check(byId[1004] and not byId[1004].ok and string.find(byId[1004].why, "HairAttachment", 1, true) ~= nil, "a hat is not used")
+check(byId[1005] and not byId[1005].ok and string.find(byId[1005].why, "couldn't load", 1, true) ~= nil, "an id that won't load is reported")
+check(byId[1006] and not byId[1006].ok and string.find(byId[1006].why, "width", 1, true) ~= nil, "a far too big item is not used")
+check(learnInfo.data.used == true and learnInfo.data.profile.n == 3, "3 hairs measured: auto-fit uses them")
+local allDestroyed, anyParented = true, false
+for _, inst in catalogLoaded do
+	if not rawget(inst, "__destroyed") then
+		allDestroyed = false
+	end
+end
+for _, inst in catalogParts do
+	local cur = inst
+	while cur do
+		if cur == Workspace or cur == ServerStorage then
+			anyParented = true
+		end
+		cur = cur.Parent
+	end
+end
+check(allDestroyed and #catalogLoaded >= 6, "every loaded hair (and mesh) is destroyed after measuring")
+check(not anyParented, "no Marketplace hair is ever put in the place")
+check(recordings == recBefore, "learning makes no undo step (the place doesn't change)")
+local savedLearned = settingsStore["SecretCoUGCSetup_v1_learned"]
+local onlyNumbers = savedLearned and savedLearned.Wolfcut and #savedLearned.Wolfcut == 3
+for _, smp in (savedLearned and savedLearned.Wolfcut or {}) do
+	for k, v in smp do
+		if k == "camera" then
+			continue
+		end
+		if not (type(v) == "number" or (k == "name" and type(v) == "string")) then
+			onlyNumbers = false
+		end
+	end
+	if smp.meshId or smp.MeshId or smp.textureId then
+		onlyNumbers = false
+	end
+end
+check(onlyNumbers, "only numbers, the id and the name are saved (no mesh or texture)")
+local okBadType = bot:run({ op = "learn_hairs", args = { hair_type = "Mohawk", ids = { 1001 } } })
+check(okBadType == false, "an unknown hair type is refused")
+local okNoIds = bot:run({ op = "learn_hairs", args = { hair_type = "Wolfcut", ids = {} } })
+check(okNoIds == false, "no ids is refused")
+local okShow, showMsg, showInfo = bot:run({ op = "learn_hairs", args = { action = "show" } })
+check(okShow and string.find(showMsg, "Wolfcut: 3 hair", 1, true) ~= nil and showInfo.data.Wolfcut.profile.n == 3, "show lists what was learned: " .. tostring(showMsg))
+check(showInfo.data.ShortMessy.profile == nil and showInfo.data.ShortMessy.builtin.width == 1.55, "...and the built-in numbers for types with none")
+-- auto-fit now starts from the learned numbers for Wolfcut (not for other types)
+local AutoFitM = requireModule(rootScript.Studio.AutoFit)
+local HairTypesM = requireModule(rootScript.Core.HairTypes)
+local probe = Methods.Clone(Store.getMaster("Bob"))
+local lastFit = AutoFitM.apply(probe, appInstance:fitSettings(), "Wolfcut", nil)
+local learnedW = learnInfo.data.profile.width.median
+check(lastFit and lastFit.learned == 3, "auto-fit says it used 3 marketplace hairs")
+check(lastFit and math.abs((lastFit.autoBox.max.x - lastFit.autoBox.min.x) - learnedW * lastFit.sf) < 1e-3, "auto-fit width = the learned median")
+local lastShort = AutoFitM.apply(Methods.Clone(Store.getMaster("Bob")), appInstance:fitSettings(), "ShortMessy", nil)
+check(lastShort and lastShort.learned == nil, "other hair types keep the built-in numbers")
+check(HairTypesM.get("Wolfcut").width == 1.75, "the built-in preset itself is untouched")
+local okReset, resetMsg = bot:run({ op = "learn_hairs", args = { action = "reset", hair_type = "Wolfcut" } })
+check(okReset and appInstance.presets:learnedProfile("Wolfcut") == nil, "reset forgets them: " .. tostring(resetMsg))
+local lastAfter = AutoFitM.apply(probe, appInstance:fitSettings(), "Wolfcut", nil)
+check(lastAfter and lastAfter.learned == nil, "...and auto-fit is back to the built-in numbers")
+probe:Destroy()
 
 bot.http = fakeHttp
 local oldGen = bot.gen

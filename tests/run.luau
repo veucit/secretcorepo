@@ -16,6 +16,7 @@ local specs = {
 	{ name = "Automation", fn = require("./Automation.spec") },
 	{ name = "Easy mode (PNG, OBJ, plain messages, helper queue)", fn = require("./Easy.spec") },
 	{ name = "Roblox upload schema", fn = require("./Schema.spec") },
+	{ name = "Learned fit (marketplace hairs)", fn = require("./Learned.spec") },
 }
 
 local ok = TestEZLite.run(specs)

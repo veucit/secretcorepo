@@ -6,6 +6,7 @@
 local Core = script.Parent.Parent.Core
 local Constants = require(Core.Constants)
 local Presets = require(Core.Presets)
+local Learned = require(Core.Learned)
 
 local PresetStore = {}
 PresetStore.__index = PresetStore
@@ -112,6 +113,39 @@ function PresetStore:setTweak(hairType: string, tweak)
 		all[hairType] = tweak
 		self.plugin:SetSetting(Constants.SETTINGS_KEY .. "_tweaks", all)
 	end)
+end
+
+-- Numbers measured from Marketplace hairs, per hair type (Core/Learned samples; numbers only).
+function PresetStore:getLearned(): { [string]: any }
+	local ok, all = pcall(function()
+		return self.plugin:GetSetting(Constants.SETTINGS_KEY .. "_learned")
+	end)
+	local out = {}
+	if ok and type(all) == "table" then
+		for k, list in all do
+			if type(k) == "string" and type(list) == "table" then
+				local clean = {}
+				for _, smp in list do
+					if type(smp) == "table" and type(smp.id) == "number" and Learned.implausible(smp) == nil then
+						table.insert(clean, smp)
+					end
+				end
+				out[k] = clean
+			end
+		end
+	end
+	return out
+end
+
+function PresetStore:setLearned(all)
+	pcall(function()
+		self.plugin:SetSetting(Constants.SETTINGS_KEY .. "_learned", all)
+	end)
+end
+
+function PresetStore:learnedProfile(hairType: string)
+	local list = self:getLearned()[hairType]
+	return if list then Learned.aggregate(list) else nil
 end
 
 -- Uploaded file -> asset ID, so Easy mode never uploads the same file twice.

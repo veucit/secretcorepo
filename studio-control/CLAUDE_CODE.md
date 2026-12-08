@@ -95,6 +95,27 @@ When Noah gives you one hair mesh and several color textures (in his Downloads f
 - `thumb-info "Title"` shows what an item's thumbnail is made of, and how much of the picture
   the hair fills at FOV 70 (Roblox's) and a few others.
 
+## Learn the fit from Marketplace hairs (learn)
+
+```
+./studioctl.exe learn --type Wolfcut 123456789 234567890 https://www.roblox.com/catalog/345678901/Name
+./studioctl.exe learn --show [--type Wolfcut] [--json]
+./studioctl.exe learn --reset [--type Wolfcut]
+```
+
+Noah approved this. The ids are public catalog hairs Noah chose, or ones you suggest and Noah
+okays first (say which and why). Up to 15 per call, all of one hair type (ShortMessy, Wolfcut,
+LongWavy, Pigtails, Bun). The plugin loads each with Roblox's InsertService WITHOUT putting it in
+the place (no undo step, nothing saved in the place), reads its size and where it sits on
+HairAttachment (and its thumbnail camera, for information), then destroys it. Only those numbers,
+the id and the name are kept, in the plugin's settings on Noah's PC. Nothing is sent anywhere.
+Never reuse, copy or upload anything from another creator's item.
+
+Each id says what it measured or why it wasn't used (not a hair, won't load, odd size). From 3
+hairs of a type on, auto-fit for that type starts from their medians (outliers dropped); Noah's
+remembered tweak still applies on top, and bounds are still snapped. `--reset` goes back to the
+built-in numbers.
+
 ## Noah's one-command check (selftest)
 
 ```

@@ -153,9 +153,12 @@ function Thumbnail.adjust(accessory: Accessory, attachmentName: string, change: 
 		local axis = o:Cross(up)
 		if o.Magnitude > 1e-4 and axis.Magnitude > 1e-4 then
 			local elev = math.deg(math.asin(math.clamp(o.Unit:Dot(up), -1, 1)))
-			local delta = math.clamp(elev + change.pitch, -80, 80) - elev
-			cam = CFrame.new(pivot) * CFrame.fromAxisAngle(axis.Unit, math.rad(delta)) * CFrame.new(-pivot) * cam
-			table.insert(done, string.format("%s %.0f°", if delta >= 0 then "up" else "down", math.abs(delta)))
+			-- never past 80 degrees, and never the other way than asked (it may already be past)
+			local delta = math.clamp(elev + change.pitch, math.min(-80, elev), math.max(80, elev)) - elev
+			if math.abs(delta) > 1e-3 then
+				cam = CFrame.new(pivot) * CFrame.fromAxisAngle(axis.Unit, math.rad(delta)) * CFrame.new(-pivot) * cam
+				table.insert(done, string.format("%s %.0f°", if delta >= 0 then "up" else "down", math.abs(delta)))
+			end
 		end
 	end
 	if type(change.zoom) == "number" and change.zoom == change.zoom and change.zoom ~= 1 then
@@ -185,6 +188,12 @@ local savedFov: number? = nil
 local viewToken = 0
 local viewing: { cframe: CFrame, fov: number }? = nil
 
+-- Noah moved the 3D view away from the thumbnail camera we last showed.
+function Thumbnail.userMovedAway(camera: Camera): boolean
+	return viewing ~= nil
+		and ((camera.CFrame.Position - viewing.cframe.Position).Magnitude > 0.01 or camera.CFrame.LookVector:Dot(viewing.cframe.LookVector) < 0.9999)
+end
+
 -- The thumbnail camera of `accessory` in world space (nil if it has no thumbnail).
 function Thumbnail.worldCamera(accessory: Accessory): (CFrame?, BasePart?)
 	local config = accessory:FindFirstChild(Thumbnail.CONFIG_NAME)
@@ -206,7 +215,8 @@ function Thumbnail.previewInViewport(accessory: Accessory, preset): boolean
 	if not camera or not cf or not part then
 		return false
 	end
-	if not savedCamera then
+	if not savedCamera or Thumbnail.userMovedAway(camera) then
+		-- remember Noah's own view (again if he moved the view since our last preview)
 		savedCamera, savedFocus, savedFov = camera.CFrame, camera.Focus, camera.FieldOfView
 	end
 	local fov = if preset and preset.fov then preset.fov else camera.FieldOfView
@@ -246,9 +256,11 @@ end
 
 function Thumbnail.restoreViewport()
 	viewToken += 1
-	viewing = nil
 	local camera = Workspace.CurrentCamera
-	if camera and savedCamera then
+	-- only put the view back if it still shows our thumbnail camera: if Noah moved it, leave it
+	local moved = viewing == nil or (camera ~= nil and Thumbnail.userMovedAway(camera))
+	viewing = nil
+	if camera and savedCamera and not moved then
 		camera.CFrame = savedCamera
 		if savedFocus then
 			camera.Focus = savedFocus

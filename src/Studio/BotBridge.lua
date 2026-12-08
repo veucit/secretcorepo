@@ -312,7 +312,7 @@ function BotBridge:run(cmd): (boolean, string, any)
 		local ok, msg = onlySelected(e.accessory)
 		return ok, msg, where
 	end
-	if (cmd.op == "prep" or cmd.op == "mark_uploaded" or cmd.op == "open_save") and busy() then
+	if (cmd.op == "prep" or cmd.op == "mark_uploaded" or cmd.op == "open_save" or cmd.op == "thumb_adjust") and busy() then
 		return false, "Studio is busy with another step (e.g. Make everything). Try again in a moment.", nil
 	end
 	if cmd.op == "prep" then
@@ -445,14 +445,24 @@ function BotBridge:run(cmd): (boolean, string, any)
 		local fs = self.deps.fitFor(e.accessory)
 		local attachment = if type(fs) == "table" and fs.attachment then fs.attachment else s.attachment
 		local info = easyInfo(self)
-		local hairType = if info and type(info.hair_type) == "string" then info.hair_type else s.hairType
+		local stored = Store.getMeta(e.wrapper, "HairType")
+		local hairType = if type(stored) == "string" then stored
+			elseif info and type(info.hair_type) == "string" then info.hair_type
+			else s.hairType
 		local preset = HairTypes.camera(hairType or "None", s.thumbnail)
 		local ok, msg = true, "The 3D view shows this item's thumbnail camera."
 		if cmd.op == "thumb_adjust" then
+			if info and (info.stage == "making" or info.stage == "fitting") then
+				return false, "The hands-free run is " .. info.stage .. " (it sets every thumbnail): try again when it's done or paused.", where
+			end
 			local args = if type(cmd.args) == "table" then cmd.args else {}
-			Util.record("Thumbnail camera (AI helper)", function()
-				ok, msg = Thumbnail.adjust(e.accessory, attachment, args, preset)
+			ok, msg = Util.record("Thumbnail camera (AI helper)", function()
+				return Thumbnail.adjust(e.accessory, attachment, args, preset)
 			end)
+			ok, msg = ok == true, tostring(msg)
+		end
+		if ok and not Thumbnail.worldCamera(e.accessory) then
+			return false, "It has no thumbnail camera yet (make everything, or studioctl thumb --reset).", where
 		end
 		if ok then
 			local easy = self.deps.easy and self.deps.easy()

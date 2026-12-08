@@ -750,7 +750,7 @@ class Controller:
         for _ in range(15):
             found = self.d.ocr(area)
             if found is None:
-                self.d.press("escape")
+                self._click_screen(sx, sy, "left", False, w)  # close it (never Escape: forms ask to discard)
                 raise Refused("Windows OCR isn't available on this PC, so I can't read the list. Use click + scroll instead.")
             hit = next(((t, r) for t, r in found if t.strip().lower() == want), None) or \
                 next(((t, r) for t, r in found if t.strip().lower().startswith(want)), None)
@@ -762,8 +762,9 @@ class Controller:
                 return {"ok": True, "chosen": text, "method": "ocr"}
             self.d.scroll(scroll_at[0], scroll_at[1], -3)
             self.sleep(0.25)
-        self.d.press("escape")
-        raise Refused(f"I couldn't find \"{option}\" in that list (scrolled 15 times).")
+        self._click_screen(sx, sy, "left", False, w)  # close it by clicking its box again, never Escape
+        raise Refused(f"I couldn't find \"{option}\" in that list (scrolled 15 times). I clicked the list's box to close "
+                      "it: check it's closed (and no \"discard\" question is open) with `text`.")
 
     BATCH_ACTIONS = ("click", "type", "key", "scroll", "select", "wait", "focus")
 

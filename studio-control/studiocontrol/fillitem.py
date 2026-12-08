@@ -960,9 +960,45 @@ def _radio_screen(ctl, sc, f, wants, note):
     note(f"{f['choose'][0]}: no \"{wants[0]}\" option on screen (left as it is)")
 
 
-def _choose_screen(ctl, sc, f, wants, note, max_scrolls=12):
+def _cancel_discard(ctl, sc, note=None):
+    """Roblox's upload form asks "Would you like to discard all changes?" when it gets Escape.
+    If that question is showing, answer Cancel - never Discard - so the filled form stays."""
+    lines = sc.read()
+    if not any("discard" in _norm(t) for t, _ in lines):
+        return False
+    asks = [rc for t, rc in lines if "discard" in _norm(t) and "?" in t or "changes" in _norm(t)]
+    near = asks[0] if asks else None
+    cancels = [rc for t, rc in lines if _is(t, "Cancel")]
+    if near is not None:  # the dialog's own Cancel: below the question, not the form's Cancel
+        cancels.sort(key=lambda rc: abs(_cy(rc) - _cy(near)) + abs(_cx(rc) - _cx(near)))
+    if not cancels:
+        return False
+    rc = cancels[0]
+    ctl._click_screen(int(_cx(rc)), int(_cy(rc)), "left", False, sc.dlg)
+    ctl.sleep(0.6)
+    if note:
+        note("Roblox asked to discard the form: answered Cancel (the form is kept)")
+    return True
+
+
+def _close_list(ctl, sc, px, py, lab, opened, note=None):
+    """Close an open dropdown without choosing: click its box again, then (if it's still open) the
+    field's label. Never Escape: on Roblox's upload form Escape asks to discard everything."""
+    for x, y in ((px, py), (int(_cx(lab)), int(_cy(lab)))):
+        ctl._click_screen(x, y, "left", False, sc.dlg)
+        ctl.sleep(0.6)
+        _cancel_discard(ctl, sc, note)
+        still = [t for t, rc in sc.read() if (_norm(t), round(_cx(rc) / 8), round(_cy(rc) / 8)) in opened]
+        if not still:
+            return True
+    return False
+
+
+def _choose_screen(ctl, sc, f, wants, note, max_scrolls=20):
     """Open the dropdown next to its label, scroll its list until the option shows, click it, and
-    check the dropdown now shows it. Only an exact match counts (several groups start "Secret")."""
+    check the dropdown now shows it. Only an exact match counts (several groups start "Secret").
+    The list is whatever text appeared when it opened (above or below the box), and it's scrolled
+    with the mouse over it until it stops changing."""
     name = f["choose"][0]
     lines = sc.read()
     lab = sc.label(lines, f["choose"])
@@ -978,9 +1014,13 @@ def _choose_screen(ctl, sc, f, wants, note, max_scrolls=12):
         return
     drop = row[0][1] if row else None
     px, py = (int(_cx(drop)), int(_cy(drop))) if drop else sc.box_point(lab)
+
+    def key(t, rc):
+        return (_norm(t), round(_cx(rc) / 8), round(_cy(rc) / 8))
+    before = {key(t, rc) for t, rc in lines}
     ctl._click_screen(px, py, "left", False, sc.dlg)
     ctl.sleep(0.8)
-    last = None
+    last, same, opened, seen = None, 0, set(), []
     for _ in range(max_scrolls + 1):
         lines = sc.read()
         for w in wants:
@@ -994,19 +1034,27 @@ def _choose_screen(ctl, sc, f, wants, note, max_scrolls=12):
                     return
                 raise FillError("fill", f"I clicked \"{w}\" in the {name} list, but the {name} box shows "
                                         f"\"{after[0][0] if after else '(nothing)'}\".", detail="not_chosen")
-        # the open list: text below the dropdown, roughly in line with it
-        listed = [(t, rc) for t, rc in lines if _cy(rc) > py + 8 and abs(_cx(rc) - px) < 260]
+        # the open list: text that wasn't there before it opened (it may open above the box)
+        listed = [(t, rc) for t, rc in lines if key(t, rc) not in before and abs(_cy(rc) - _cy(lab)) > 12]
+        if not listed:  # nothing new: fall back to text below the box, in line with it
+            listed = [(t, rc) for t, rc in lines if _cy(rc) > py + 8 and abs(_cx(rc) - px) < 260]
+        opened |= {key(t, rc) for t, rc in listed}
+        seen += [t for t, _ in listed if t not in seen]
         sig = tuple(t for t, _ in listed)
-        if not listed or sig == last:
-            break  # no list, or scrolling doesn't change it: the end of the list
+        if not listed:
+            break
+        same = same + 1 if sig == last else 0
+        if same >= 2:
+            break  # scrolling doesn't change it any more: the end of the list
         last = sig
         lx = int(sum(_cx(rc) for _, rc in listed) / len(listed))
         ly = int(sum(_cy(rc) for _, rc in listed) / len(listed))
-        ctl.d.scroll(lx, ly, -3)
-        ctl.sleep(0.5)
-    _escape(ctl, sc.dlg)  # close the list without choosing
-    raise FillError("fill", f"I opened the {name} list but couldn't find \"{wants[0]}\" in it.", detail="no_option",
-                    seen=list(dict.fromkeys(t for t, _ in (sc.read() or [])))[:60])
+        ctl.d.scroll(lx, ly, -5)
+        ctl.sleep(0.6)
+    closed = _close_list(ctl, sc, px, py, lab, opened, note)
+    raise FillError("fill", f"I opened the {name} list but couldn't find \"{wants[0]}\" in it"
+                            + ("" if closed else " (and the list may still be open: check the form)") + ".",
+                    detail="no_option", seen=seen[:60])
 
 
 def _type_screen(ctl, sc, f, want, note):

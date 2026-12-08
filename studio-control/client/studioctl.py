@@ -300,11 +300,20 @@ def batch_hair(conf, url, key, a):
     pause for Noah, then hand over to run-all. One JSON line per step. If a run is already going
     (or waiting for Noah), follow it instead of starting over, unless --restart."""
     t0 = time.time()
-    if not a.restart:
-        e = _batch_status(url, key)
-        if e.get("stage") in BATCH_ACTIVE:
-            _line("attached", t0, stage=e.get("stage"), style=e.get("style"),
-                  note="A run is already going: following it, not starting over (--restart starts over).")
+    e = _batch_status(url, key)
+    stage = e.get("stage")
+    if stage in BATCH_ACTIVE:
+        busy = stage in ("making", "fitting")  # can't be restarted half way: follow it
+        if a.restart and not busy:
+            pass  # waiting for Noah: start over below
+        elif not busy and (a.mesh or a.textures or (e.get("style") and a.style and e.get("style") != a.style)):
+            print(f"STOPPED: a run for {e.get('style')} is already waiting for Noah ({stage}). Finish it "
+                  "(`continue`, then `batch-status --follow`) or start over with --restart.")
+            return 2
+        else:
+            _line("attached", t0, stage=stage, style=e.get("style"),
+                  note=("It's " + stage + " and can't be restarted half way: following it." if a.restart else
+                        "A run is already going: following it, not starting over (--restart starts over)."))
             rc = follow_batch(url, key, t0, a.wait)
             return rc if rc else _then(conf, url, key, a)
     if a.mesh:

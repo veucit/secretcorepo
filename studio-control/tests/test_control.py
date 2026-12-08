@@ -620,7 +620,8 @@ class SpeedTests(unittest.TestCase):
         with self.assertRaises(Refused) as e:
             self.c.select(DIALOG, "Creator", "Secret Co", at=[100, 100])
         self.assertIn("OCR", str(e.exception))
-        self.assertIn(("key", "escape"), self.d.actions)
+        self.assertNotIn(("key", "escape"), self.d.actions)  # never Escape: Roblox's forms ask to discard
+        self.assertEqual([a for a in self.d.actions if a[0] == "click"], [("click", 600, 300, "left", False)] * 2)
 
     def test_select_blocked_option(self):
         self.d.uia_lists["Status"] = ["On sale"]
@@ -1620,6 +1621,105 @@ class FillItemTests(unittest.TestCase):
             self.c.items()
 
 
+class DrawnDropdownTests(unittest.TestCase):
+    """The Creator list on Roblox's upload form: Studio draws it, so it's read off the screen."""
+
+    CREATORS = ["Me", "Secret UGC Official", "Saturn Creation's", "Secret UGC Private Uploads", "Secret Enterprise",
+                "Empirical UGC", "PDS | Private Development Studio", "Secret Co", "LIMTD.", "Train Wreck Studios",
+                "VX Designs LLC"]
+
+    def setUp(self):
+        from studiocontrol import fillitem
+        self.fi = fillitem
+        test = self
+        self.st = {"creator": "Me", "open": False, "off": 0, "discard": False, "clicks": [], "keys": [], "wheel": 0}
+        st = self.st
+
+        class D:
+            def scroll(self, x, y, clicks):
+                st["wheel"] += 1
+                if st["open"]:
+                    st["off"] = max(0, min(len(test.CREATORS) - 5, st["off"] - clicks))
+
+            def press(self, key):
+                st["keys"].append(key)
+                if key == "escape" and st["open"]:
+                    st["discard"] = True  # Roblox: "Would you like to discard all changes?"
+
+        class Ctl:
+            d = D()
+
+            def _click_screen(self, x, y, button, double, w, spend_as=None):
+                st["clicks"].append((x, y))
+                for t, rc in test.lines():
+                    if (x, y) == ((rc[0] + rc[2]) // 2, (rc[1] + rc[3]) // 2):
+                        if st["discard"]:
+                            if t == "Cancel":
+                                st["discard"] = False
+                            elif t == "Discard":
+                                raise AssertionError("clicked Discard")
+                            return
+                        if st["open"] and rc[1] < 420:  # a row of the list (it opens ABOVE the box)
+                            st["creator"], st["open"] = t, False
+                            return
+                        if t in ("Creator", st["creator"]):
+                            st["open"] = not st["open"]
+                            return
+
+            def sleep(self, s):
+                pass
+
+        class Sc:
+            dlg = {"id": DIALOG, "rect": [500, 200, 1100, 800]}
+
+            def read(self):
+                return test.lines()
+
+            def label(self, lines, names):
+                return next((rc for t, rc in lines if t in names), None)
+
+            def row(self, lines, lab):
+                return sorted([(t, rc) for t, rc in lines if abs((rc[1] + rc[3]) / 2 - (lab[1] + lab[3]) / 2) <= 12
+                               and rc[0] > lab[2] - 2], key=lambda x: x[1][0])
+
+            def box_point(self, lab):
+                return 760, 440
+        self.ctl, self.sc = Ctl(), Sc()
+
+    def lines(self):
+        st = self.st
+        out = [("Creator", (520, 430, 600, 450)), (st["creator"], (700, 430, 820, 450)), ("Cancel", (960, 760, 1020, 780))]
+        if st["open"]:
+            for i, o in enumerate(self.CREATORS[st["off"]:st["off"] + 5]):
+                out.append((o, (700, 300 + 22 * i, 900, 316 + 22 * i)))
+        if st["discard"]:
+            out += [("Would you like to discard all changes?", (620, 500, 980, 516)),
+                    ("Discard", (700, 540, 760, 556)), ("Cancel", (800, 540, 860, 556))]
+        return out
+
+    def test_scrolls_a_list_that_opens_above_the_box_to_the_exact_name(self):
+        notes = []
+        self.fi._choose_screen(self.ctl, self.sc, {"choose": ["Creator"]}, ["Secret Co"], notes.append)
+        self.assertEqual(self.st["creator"], "Secret Co")
+        self.assertGreater(self.st["wheel"], 0)
+        self.assertEqual(self.st["keys"], [])
+
+    def test_not_found_closes_the_list_without_escape(self):
+        with self.assertRaises(self.fi.FillError) as e:
+            self.fi._choose_screen(self.ctl, self.sc, {"choose": ["Creator"]}, ["Nobody Group"], lambda m: None)
+        self.assertEqual(e.exception.detail, "no_option")
+        self.assertEqual(self.st["keys"], [])  # never Escape (it asks to discard the whole form)
+        self.assertFalse(self.st["open"])
+        self.assertEqual(self.st["creator"], "Me")
+        self.assertIn("VX Designs LLC", e.exception.extra["seen"])  # it scrolled to the end
+
+    def test_a_discard_question_is_answered_cancel(self):
+        self.st["discard"] = True
+        self.assertTrue(self.fi._cancel_discard(self.ctl, self.sc))
+        self.assertFalse(self.st["discard"])
+        self.assertIn((830, 548), self.st["clicks"])  # the question's Cancel, not the form's
+
+
 class ThumbCameraTests(unittest.TestCase):
     """studioctl thumb / thumb-view: numbers are checked and clamped before the plugin sees them."""
 
@@ -2068,8 +2168,7 @@ class RunAllTests(unittest.TestCase):
                 state["started"] = True
                 return {"ok": True, "message": "", "easy": {"stage": next(stages), "message": "m", "made": 2}}
             return old_post(url, key, path, body, timeout)
-        studioctl.post = post
-        self.addCleanup(setattr, studioctl, "post", old_post)
+        studioctl.post = post  # RunAllTests.tearDown puts the real one back
         return sent
 
     def _batch(self, **kw):
@@ -2100,11 +2199,25 @@ class RunAllTests(unittest.TestCase):
         self.assertFalse([b for b in sent if b["op"] == "batch_start"])  # never started over
         self.assertEqual(events, ["attached", "awaiting_thumb", "done"])
 
-    def test_batch_hair_restart_starts_over(self):
-        sent = self._fake_easy(["making", "done"], first="busy")
+    def test_batch_hair_restart_starts_over_a_waiting_run(self):
+        sent = self._fake_easy(["awaiting_fit", "making", "done"], first="busy")
         code, out, events = self._batch(then="stop", restart=True)
         self.assertEqual(code, 0, out)
         self.assertEqual([b["args"]["restart"] for b in sent if b["op"] == "batch_start"], [True])
+
+    def test_batch_hair_restart_follows_a_run_that_is_still_making(self):
+        sent = self._fake_easy(["making", "making", "done"], first="busy")
+        code, out, events = self._batch(then="stop", restart=True)
+        self.assertEqual(code, 0, out)
+        self.assertFalse([b for b in sent if b["op"] == "batch_start"])
+        self.assertEqual(events[0], "attached")
+
+    def test_batch_hair_for_another_hair_while_one_waits_stops(self):
+        sent = self._fake_easy(["awaiting_fit"], first="busy")
+        code, out, events = self._batch(then="stop", textures="C:\\x")
+        self.assertEqual(code, 2)
+        self.assertIn("already waiting for Noah", out)
+        self.assertFalse([b for b in sent if b["op"] == "batch_start"])
 
     def test_window_closed_without_success_stops(self):
         self.fill = lambda body: {"ok": True, "stage": "filled", "message": "ready", "window": 7, "dialog": 7, "steps": []}
